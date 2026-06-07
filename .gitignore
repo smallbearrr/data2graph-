@@ -151,6 +151,8 @@ activemq-data/
 .env
 .envrc
 .venv
+.runtime/
+.git-checkpoint/
 env/
 venv/
 ENV/
@@ -216,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local experiment/runtime payloads
+app.tar.gz
+assets.tar.gz
+.runtime_runs/
+assets/
+experiments/
+material/

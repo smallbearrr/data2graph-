@@ -1,0 +1,22 @@
+build_report_outline:
+  description: >
+    Design the middle outline for the report task "{task_title}" from the provided
+    evidence set. Group related findings into coherent chapters, maximize evidence
+    coverage, preserve clean chapter roles, and avoid duplicated chapter purpose.
+    Treat the evidence list as the only allowed source of chapter bindings.
+  expected_output: >
+    A JSON object with a report title and 1-N middle chapters. Each middle chapter
+    includes: title, goals, and candidate_evidence note IDs. Do not emit background
+    or conclusion chapters in this stage.
+
+draft_report_chapter:
+  description: >
+    Draft chapter {chapter_id}: {chapter_title} from the provided chapter bundle.
+    Produce evidence-grounded scientific prose with quantitative clarity, conservative
+    claims, explicit evidence citation, and clean paragraph structure. Use only the
+    provided evidence, figures, tables, glossary, and style profile. If support for a
+    claim is missing, say so directly instead of filling gaps.
+  expected_output: >
+    A JSON object with content_markdown, reranked_evidence, and cited_urls. The draft
+    must avoid repeating the chapter title as a heading and must keep cited evidence IDs
+    within the provided selected_evidence set.

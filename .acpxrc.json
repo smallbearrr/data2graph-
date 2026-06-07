@@ -1,0 +1,13 @@
+{
+  "defaultAgent": "opencode",
+  "defaultPermissions": "approve-all",
+  "nonInteractivePermissions": "deny",
+  "authPolicy": "skip",
+  "timeout": 43200,
+  "agents": {
+    "opencode": {
+      "command": "opencode",
+      "args": ["acp"]
+    }
+  }
+}

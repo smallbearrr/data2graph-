@@ -127,7 +127,12 @@ class TaskExecutorACPXMixin:
 
     def _visualization_skills(self) -> List[Any]:
         try:
-            resolved = CrewAIConfigMixin._resolve_skill_paths(["skills/visualization-skills"])
+            resolved = CrewAIConfigMixin._resolve_skill_paths(
+                [
+                    "skills/visualization-skills",
+                    "skills/visualization-skills/nature-figure-style",
+                ]
+            )
         except Exception:
             resolved = []
         return list(resolved or [])
@@ -1938,15 +1943,15 @@ class TaskExecutorACPXMixin:
                         critique_summary=repair_critique_summary,
                     )
                     visual_repair_events.append(repair_event)
-                    visual_repair_manifest_rel = self._write_visual_repair_history_manifest(
-                        task_title=task_title,
-                        events=visual_repair_events,
-                    )
                     repair_context = self._build_visual_repair_context_block(
                         task_title=task_title,
                         persisted_artifacts=persisted_artifacts,
                         critique_summary=repair_critique_summary,
                         repair_event=repair_event,
+                    )
+                    visual_repair_manifest_rel = self._write_visual_repair_history_manifest(
+                        task_title=task_title,
+                        events=visual_repair_events,
                     )
                     critique_feedback = "\n\n".join(
                         part for part in [base_critique_feedback, repair_context] if str(part or "").strip()
@@ -2561,11 +2566,11 @@ class TaskExecutorACPXMixin:
                         critique_summary=figure_critic_summary,
                     )
                     visual_repair_events.append(repair_event)
-                    visual_repair_manifest_rel = self._write_visual_repair_history_manifest(
-                        task_title=task_title,
-                        events=visual_repair_events,
-                    )
                     if critic_retry_count >= critic_retry_limit or attempt >= max_attempts:
+                        visual_repair_manifest_rel = self._write_visual_repair_history_manifest(
+                            task_title=task_title,
+                            events=visual_repair_events,
+                        )
                         attempt_record = {
                             "attempt": str(attempt),
                             "category": category.value,
@@ -2590,11 +2595,6 @@ class TaskExecutorACPXMixin:
                         "action": RetryAction.RETHINK.value,
                         "source": "figure_critic",
                     }
-                    if visual_repair_manifest_rel:
-                        attempt_record["visual_repair_history"] = visual_repair_manifest_rel
-                    retry_history.append(attempt_record)
-                    retry_actions.append(RetryAction.RETHINK.value)
-                    last_category = category
                     retry_guidance = self._build_acpx_retry_guidance(
                         category=category,
                         error_text=last_error,
@@ -2607,6 +2607,15 @@ class TaskExecutorACPXMixin:
                         critique_summary=figure_critic_summary,
                         repair_event=repair_event,
                     )
+                    visual_repair_manifest_rel = self._write_visual_repair_history_manifest(
+                        task_title=task_title,
+                        events=visual_repair_events,
+                    )
+                    if visual_repair_manifest_rel:
+                        attempt_record["visual_repair_history"] = visual_repair_manifest_rel
+                    retry_history.append(attempt_record)
+                    retry_actions.append(RetryAction.RETHINK.value)
+                    last_category = category
                     if critic_guidance:
                         retry_guidance = f"{retry_guidance}\n\n{critic_guidance}" if retry_guidance else critic_guidance
                     if repair_context:

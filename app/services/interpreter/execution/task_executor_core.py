@@ -27,6 +27,20 @@ class TaskExecutorCoreMixin:
     """Shared TaskExecutor helpers for CrewAI-oriented code execution and retrieval."""
 
     @staticmethod
+    def _nature_figure_style_contract() -> str:
+        return """## Nature Figure Style Contract
+- Use this style contract for every scientific visualization in this project unless the task explicitly requires a different journal or domain palette.
+- Python plotting scripts must define and use one of these palette constants:
+  - `PALETTE`: `blue_main=#0F4D92`, `blue_secondary=#3775BA`, `green_1=#DDF3DE`, `green_2=#AADCA9`, `green_3=#8BCF8B`, `red_1=#F6CFCB`, `red_2=#E9A6A1`, `red_strong=#B64342`, `neutral_light=#CFCECE`, `neutral_mid=#767676`, `neutral_dark=#4D4D4D`, `neutral_black=#272727`, `gold=#FFD700`, `teal=#42949E`, `violet=#9A4D8E`, `magenta=#EA84DD`.
+  - `PALETTE_NMI_PASTEL`: `baseline_dark=#484878`, `baseline_mid=#7884B4`, `baseline_soft=#B4C0E4`, `ours_tiny=#E4E4F0`, `ours_base=#E4CCD8`, `ours_large=#F0C0CC`, `bg_lilac=#E0E0F0`, `bg_aqua=#E0F0F0`, `bg_peach=#F0E0D0`, `neutral_light=#D8D8D8`, `neutral_mid=#A8A8A8`, `neutral_dark=#606060`, `delta_up=#2E9E44`, `delta_down=#E53935`.
+- Default to `PALETTE_NMI_PASTEL` for dense multi-panel or method-family figures. Use semantic `PALETTE` for simpler single-chart figures.
+- Keep one method/group in the same hue family across every panel and figure in the pack. Do not recolor the same entity just to increase local contrast.
+- Map proposed/main method to the blue or ours family, baselines/comparators to neutral or baseline families, and reserve green/red for improvement, degradation, or signed directional cues.
+- Avoid rainbow palettes, arbitrary saturated colors, and red/green as the only distinction between categories.
+- Keep plot backgrounds white, except microscopy/volume/image plates where only the image plate region may be black.
+- Prefer direct labels over legends when labels can be placed without overlap. Use restrained typography, readable axes, and export-ready spacing."""
+
+    @staticmethod
     def _normalize_local_path_text(value: str) -> str:
         text = str(value or "").strip()
         if not text:
@@ -2134,11 +2148,13 @@ Rules:
             "- Treat this as a publication-style figure pack, not a quick exploratory sketch.",
             "- In this project, prefer concise, bioinformatics-oriented visuals that foreground quantitative evidence and biological interpretation.",
             "- If multiple reportable views are useful, produce a small non-duplicate figure pack rather than repeated variants of the same chart.",
+            "- Apply the Nature Figure Style Contract below as a hard visual design requirement.",
         ]
         if reuse_plan.mode == "reuse" and reuse_plan.upstream_structured_paths:
             lines.append("- Design the figure around the already-computed structured metrics instead of rebuilding the analysis from scratch.")
         if plot_family == "ranked-comparison":
             lines.append("- For pathway, gene-set, or feature rankings, sort clearly by the reported metric and keep long labels readable.")
+        lines.append(self._nature_figure_style_contract())
         return "\n".join(lines)
 
     def _get_figure_reference_retriever(self) -> FigureReferenceRetriever:
@@ -2361,6 +2377,378 @@ Rules:
             )
         return selected
 
+    @staticmethod
+    def _visual_repair_is_raster_image(path_text: str) -> bool:
+        return str(path_text or "").strip().lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+
+    def _visual_repair_paths_match(self, left: str, right: str) -> bool:
+        left_norm = self._normalize_path_text(str(left or "")).strip()
+        right_norm = self._normalize_path_text(str(right or "")).strip()
+        if not left_norm or not right_norm:
+            return False
+        left_lower = left_norm.lower()
+        right_lower = right_norm.lower()
+        if left_lower == right_lower:
+            return True
+        if left_lower.endswith("/" + right_lower) or right_lower.endswith("/" + left_lower):
+            return True
+        try:
+            return Path(left_lower).name == Path(right_lower).name
+        except Exception:
+            return False
+
+    def _visual_repair_issue_path(self, issue_text: str) -> str:
+        head = str(issue_text or "").split(":", 1)[0].strip()
+        if self._is_figure_like_path(head):
+            return self._normalize_path_text(head)
+        return ""
+
+    def _visual_repair_bundle_path(self, repair_event: Dict[str, Any]) -> Path:
+        output_root = Path(self.output_dir).resolve()
+        snapshot_dir = self._normalize_path_text(str(repair_event.get("snapshot_dir") or ""))
+        if snapshot_dir:
+            return (output_root / snapshot_dir / "visual_repair_bundle.json").resolve()
+        safe_title = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(repair_event.get("task_title") or "repair").lower()).strip("._-")
+        digest = hashlib.sha1(str(repair_event or {}).encode("utf-8", errors="ignore")).hexdigest()[:10]
+        return (output_root / "visual_audit_repair_history" / "_repair_bundles" / f"{safe_title or 'repair'}_{digest}.json").resolve()
+
+    def _write_visual_repair_bundle(self, payload: Dict[str, Any], repair_event: Dict[str, Any]) -> str:
+        bundle_path = self._visual_repair_bundle_path(repair_event)
+        try:
+            bundle_path.parent.mkdir(parents=True, exist_ok=True)
+            bundle_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            return self._visual_repair_relative_path(bundle_path, bundle_path.as_posix())
+        except Exception as exc:
+            logger.warning("Failed to write visual repair bundle: %s", exc)
+            return ""
+
+    def _build_visual_repair_bundle_payload(
+        self,
+        *,
+        task_title: str,
+        figure_candidates: List[str],
+        code_context: List[Dict[str, Any]],
+        persisted_artifacts: List[str],
+        critique_summary: Dict[str, Any],
+        repair_event: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        del persisted_artifacts
+        summary = dict(critique_summary or {})
+        event = dict(repair_event or {})
+        visual_audits = [dict(audit) for audit in list(summary.get("visual_audits") or []) if isinstance(audit, dict)]
+        critic_issues = [
+            str(issue).strip()
+            for issue in list(summary.get("critic_issues") or [])
+            if str(issue or "").strip()
+        ]
+
+        copied_snapshot_by_artifact: Dict[str, str] = {}
+        for copied in list(event.get("copied_figures") or []):
+            if not isinstance(copied, dict):
+                continue
+            artifact = self._normalize_path_text(str(copied.get("artifact") or ""))
+            snapshot = self._normalize_path_text(str(copied.get("snapshot_path") or ""))
+            if artifact and snapshot:
+                copied_snapshot_by_artifact[artifact] = snapshot
+
+        image_entries: List[Dict[str, Any]] = []
+        seen_images: Set[str] = set()
+        for raw_figure in figure_candidates:
+            resolved = self._resolve_visual_repair_path(raw_figure)
+            rel = (
+                self._visual_repair_relative_path(resolved, raw_figure)
+                if resolved is not None
+                else self._normalize_path_text(raw_figure)
+            )
+            if not rel or not self._is_figure_like_path(rel):
+                continue
+            key = rel.lower()
+            if key in seen_images:
+                continue
+            seen_images.add(key)
+            snapshot = copied_snapshot_by_artifact.get(rel, "")
+            if not snapshot:
+                for copied_artifact, copied_snapshot in copied_snapshot_by_artifact.items():
+                    if self._visual_repair_paths_match(copied_artifact, rel):
+                        snapshot = copied_snapshot
+                        break
+            snapshot_resolved = self._resolve_visual_repair_path(snapshot) if snapshot else None
+            image_entries.append(
+                {
+                    "artifact_path": rel,
+                    "absolute_image_path": resolved.as_posix() if resolved is not None else "",
+                    "snapshot_image_path": snapshot,
+                    "snapshot_absolute_path": snapshot_resolved.as_posix() if snapshot_resolved is not None else "",
+                    "is_raster_for_pixel_upload": self._visual_repair_is_raster_image(rel),
+                    "issues": [],
+                    "visual_audits": [],
+                    "retry_guidance": [],
+                    "related_plotting_scripts": [],
+                    "script_match_status": "unmatched",
+                }
+            )
+
+        for entry in image_entries:
+            image_paths = [
+                str(entry.get("artifact_path") or ""),
+                str(entry.get("absolute_image_path") or ""),
+                str(entry.get("snapshot_image_path") or ""),
+                str(entry.get("snapshot_absolute_path") or ""),
+            ]
+            entry_issues: List[str] = []
+            entry_guidance: List[str] = []
+            entry_audits: List[Dict[str, Any]] = []
+            for audit in visual_audits:
+                audit_paths = [
+                    str(audit.get("reviewed_artifact") or ""),
+                    str(audit.get("reviewed_path") or ""),
+                ]
+                if not any(
+                    self._visual_repair_paths_match(audit_path, image_path)
+                    for audit_path in audit_paths
+                    for image_path in image_paths
+                    if audit_path and image_path
+                ):
+                    continue
+                entry_audits.append(audit)
+                entry_issues.extend(
+                    str(issue).strip()
+                    for issue in list(audit.get("issues") or [])
+                    if str(issue or "").strip()
+                )
+                guidance = str(audit.get("retry_guidance") or "").strip()
+                if guidance:
+                    entry_guidance.append(guidance)
+
+            for issue in critic_issues:
+                issue_path = self._visual_repair_issue_path(issue)
+                if issue_path and not any(
+                    self._visual_repair_paths_match(issue_path, image_path)
+                    for image_path in image_paths
+                    if image_path
+                ):
+                    continue
+                if issue_path or len(image_entries) == 1:
+                    entry_issues.append(issue)
+
+            artifact_path = str(entry.get("artifact_path") or "")
+            image_stem = Path(artifact_path).stem.lower()
+            image_name = Path(artifact_path).name.lower()
+            matched_scripts: List[Dict[str, Any]] = []
+            fallback_scripts: List[Dict[str, Any]] = []
+            for code_item in code_context:
+                artifact = str(code_item.get("artifact") or "")
+                code = str(code_item.get("code") or "")
+                haystack = f"{artifact}\n{code}".lower()
+                code_ref = {
+                    "artifact": artifact,
+                    "path": str(code_item.get("path") or ""),
+                    "size_bytes": int(code_item.get("size_bytes") or 0),
+                    "reported": bool(code_item.get("reported")),
+                }
+                fallback_scripts.append(code_ref)
+                if (
+                    artifact_path.lower() in haystack
+                    or image_name in haystack
+                    or (image_stem and image_stem in haystack)
+                ):
+                    matched_scripts.append({**code_ref, "match_reason": "references_image_output"})
+
+            if matched_scripts:
+                entry["related_plotting_scripts"] = matched_scripts
+                entry["script_match_status"] = "matched"
+            else:
+                entry["related_plotting_scripts"] = fallback_scripts[:5]
+                entry["script_match_status"] = "fallback_all_captured_scripts"
+
+            entry["issues"] = self._uniq_str_list(entry_issues)
+            entry["visual_audits"] = entry_audits
+            entry["retry_guidance"] = self._uniq_str_list(entry_guidance)
+
+        return {
+            "schema": "visual_repair_bundle.v1",
+            "task_title": task_title,
+            "policy": (
+                "Each failed image is repaired against its own visual issues and related plotting script. "
+                "Repair must preserve the prior analysis and modify only the code needed to fix the listed visual defects."
+            ),
+            "image_count": len(image_entries),
+            "images": image_entries,
+            "code_context": [
+                {
+                    "artifact": str(item.get("artifact") or ""),
+                    "path": str(item.get("path") or ""),
+                    "size_bytes": int(item.get("size_bytes") or 0),
+                    "reported": bool(item.get("reported")),
+                    "code": str(item.get("code") or ""),
+                }
+                for item in code_context
+            ],
+            "global_critique": {
+                "critic_issues": critic_issues,
+                "issue_flags": list(summary.get("issue_flags") or []),
+                "revised_plot_spec": str(summary.get("revised_plot_spec") or ""),
+                "retry_recommended": bool(summary.get("retry_recommended")),
+            },
+            "repair_event": event,
+            "pixel_upload": {
+                "enabled": str(os.getenv("FIGURE_VISUAL_REPAIR_PIXEL_UPLOAD_ENABLED", "1")).strip().lower()
+                in {"1", "true", "yes", "on", "y"},
+                "model": str(os.getenv("FIGURE_VISUAL_REPAIR_MODEL", "qwen3.5-plus") or "qwen3.5-plus").strip(),
+                "instructions": [],
+            },
+        }
+
+    def _build_visual_repair_pixel_prompt(self, *, image_entry: Dict[str, Any], code_context: List[Dict[str, Any]]) -> str:
+        related = {
+            str(item.get("artifact") or "")
+            for item in list(image_entry.get("related_plotting_scripts") or [])
+            if str(item.get("artifact") or "").strip()
+        }
+        selected_code = [
+            item
+            for item in code_context
+            if str(item.get("artifact") or "") in related or str(item.get("path") or "") in related
+        ]
+        if not selected_code:
+            selected_code = code_context[:3]
+        code_payload = [
+            {
+                "artifact": str(item.get("artifact") or ""),
+                "path": str(item.get("path") or ""),
+                "code": self._hard_truncate_text(str(item.get("code") or ""), max_chars=14000),
+            }
+            for item in selected_code[:3]
+        ]
+        context_json = self._hard_truncate_text(
+            json.dumps(
+                {
+                    "image": {
+                        "artifact_path": image_entry.get("artifact_path"),
+                        "issues": image_entry.get("issues"),
+                        "retry_guidance": image_entry.get("retry_guidance"),
+                        "visual_audits": image_entry.get("visual_audits"),
+                        "related_plotting_scripts": image_entry.get("related_plotting_scripts"),
+                    },
+                    "original_plotting_code": code_payload,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            max_chars=36000,
+        )
+        return f"""You are a multimodal figure repair planner.
+
+You are given the failed figure image as an image attachment plus its audit findings and original plotting code below.
+Inspect the attached image pixels directly. Do not rely only on filenames or the textual critique.
+
+Rules:
+- Preserve the analytical result, input data, plotted variables, and chart intent.
+- Modify the existing plotting code only; do not replace the output with an unrelated simpler chart.
+- Only change what is required to fix the listed visual defects, such as layout, figure size, font size, label rotation, annotation placement, legend position, axis limits, or subplot spacing.
+- Do not recompute unrelated analyses or change the source data semantics.
+
+Return exactly one JSON object with no markdown:
+{{
+  "status": "ok|uncertain",
+  "diagnosis": "what the image pixels show",
+  "required_code_changes": ["specific minimal code edits"],
+  "forbidden_changes": ["changes that would violate preserving the original figure intent"],
+  "verification_focus": ["what to inspect after rerendering"]
+}}
+
+Repair context:
+{context_json}
+"""
+
+    def _build_multimodal_visual_repair_instructions(self, bundle_payload: Dict[str, Any]) -> Dict[str, Any]:
+        pixel_meta = dict(bundle_payload.get("pixel_upload") or {})
+        if not bool(pixel_meta.get("enabled")):
+            return {"status": "disabled", "instructions": []}
+        max_images = max(1, min(10, self._parse_positive_int_env("FIGURE_VISUAL_REPAIR_MAX_IMAGES") or 3))
+        model = str(pixel_meta.get("model") or "qwen3.5-plus").strip()
+        try:
+            from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
+
+            analyzer = ImageAnalyzer.from_qwen_config(model=model)
+        except Exception as exc:
+            return {
+                "status": "unavailable",
+                "reason": str(exc),
+                "instructions": [],
+            }
+
+        instructions: List[Dict[str, Any]] = []
+        code_context = list(bundle_payload.get("code_context") or [])
+        for image_entry in list(bundle_payload.get("images") or [])[:max_images]:
+            if not isinstance(image_entry, dict):
+                continue
+            image_path = str(image_entry.get("absolute_image_path") or "").strip()
+            if not image_path or not self._visual_repair_is_raster_image(image_path):
+                instructions.append(
+                    {
+                        "artifact_path": image_entry.get("artifact_path"),
+                        "status": "skipped_non_raster_or_missing_path",
+                    }
+                )
+                continue
+            resolved = Path(image_path)
+            if not resolved.is_file():
+                instructions.append(
+                    {
+                        "artifact_path": image_entry.get("artifact_path"),
+                        "status": "skipped_missing_image_file",
+                        "absolute_image_path": image_path,
+                    }
+                )
+                continue
+            prompt = self._build_visual_repair_pixel_prompt(
+                image_entry=image_entry,
+                code_context=code_context,
+            )
+            try:
+                raw_response = analyzer.analyze(resolved, prompt=prompt)
+                parsed: Optional[Dict[str, Any]] = None
+                extractor = getattr(self, "_extract_json_object", None)
+                if callable(extractor):
+                    try:
+                        parsed = extractor(raw_response)
+                    except Exception:
+                        parsed = None
+                if parsed is None:
+                    try:
+                        candidate = json.loads(raw_response)
+                        parsed = candidate if isinstance(candidate, dict) else None
+                    except Exception:
+                        parsed = None
+                instructions.append(
+                    {
+                        "artifact_path": image_entry.get("artifact_path"),
+                        "absolute_image_path": image_path,
+                        "status": "ok" if isinstance(parsed, dict) else "raw_text",
+                        "model": model,
+                        "pixel_upload": "sent_as_image_url_data",
+                        "repair_instruction": parsed if isinstance(parsed, dict) else {},
+                        "raw_response": "" if isinstance(parsed, dict) else self._hard_truncate_text(raw_response, max_chars=6000),
+                    }
+                )
+            except Exception as exc:
+                instructions.append(
+                    {
+                        "artifact_path": image_entry.get("artifact_path"),
+                        "absolute_image_path": image_path,
+                        "status": "error",
+                        "model": model,
+                        "error": str(exc),
+                    }
+                )
+        return {
+            "status": "ok" if instructions else "no_images",
+            "model": model,
+            "max_images": max_images,
+            "instructions": instructions,
+        }
+
     def _build_visual_repair_context_block(
         self,
         *,
@@ -2427,6 +2815,26 @@ Rules:
                 code_artifacts.append(snapshot)
         code_artifacts.extend(str(path) for path in list(persisted_artifacts or []))
         code_context = self._collect_visual_repair_code_context(code_artifacts)
+        repair_bundle = self._build_visual_repair_bundle_payload(
+            task_title=task_title,
+            figure_candidates=figure_candidates,
+            code_context=code_context,
+            persisted_artifacts=list(persisted_artifacts or []),
+            critique_summary=summary,
+            repair_event=event,
+        )
+        pixel_repair = self._build_multimodal_visual_repair_instructions(repair_bundle)
+        repair_bundle["pixel_upload"] = {
+            **dict(repair_bundle.get("pixel_upload") or {}),
+            **dict(pixel_repair or {}),
+        }
+        repair_bundle_path = self._write_visual_repair_bundle(repair_bundle, event)
+        if isinstance(repair_event, dict):
+            repair_event["repair_bundle_path"] = repair_bundle_path
+            repair_event["image_pixel_upload_status"] = str((repair_bundle.get("pixel_upload") or {}).get("status") or "").strip()
+            repair_event["multimodal_repair_instruction_count"] = len(
+                list((repair_bundle.get("pixel_upload") or {}).get("instructions") or [])
+            )
 
         critique_payload = {
             "task_title": task_title,
@@ -2441,19 +2849,37 @@ Rules:
             json.dumps(critique_payload, ensure_ascii=False, indent=2),
             max_chars=24000,
         )
+        pixel_repair_json = self._hard_truncate_text(
+            json.dumps(repair_bundle.get("pixel_upload") or {}, ensure_ascii=False, indent=2),
+            max_chars=24000,
+        )
 
         lines = [
             "## Visual Repair Context",
-            "Use these three inputs together before regenerating any figure:",
+            "Use these inputs together before regenerating any figure:",
             "1. The rejected image file(s) listed below.",
-            "2. The repair critique / visual audit findings.",
-            "3. The original plotting code from the previous attempt.",
+            "2. The pixel-level multimodal repair instructions generated from the rejected image pixels.",
+            "3. The repair critique / visual audit findings.",
+            "4. The original plotting code from the previous attempt.",
+            "",
+            "Hard repair constraints:",
+            "- Base the repair on the original plotting code below.",
+            "- Modify only the lines needed to fix the listed visual/content defects.",
+            "- Preserve the analytical result, plotted variables, input data, and chart intent.",
+            "- Do not replace the figure with an unrelated simpler chart.",
+            "- Do not recompute unrelated analyses or change source data semantics.",
             "",
             "### Rejected Image Inputs",
         ]
         lines.extend(figure_lines or ["- No readable figure path was captured; use the artifact list and critique below."])
         lines.extend(
             [
+                "",
+                "### Visual Repair Bundle",
+                f"- Bundle JSON: {repair_bundle_path or '<failed to write bundle>'}",
+                "",
+                "### Pixel-Level Multimodal Repair Instructions",
+                pixel_repair_json,
                 "",
                 "### Repair Feedback",
                 critique_json,
@@ -2480,8 +2906,9 @@ Rules:
             [
                 "",
                 "Repair requirements:",
-                "- Inspect the rejected image paths and the original plotting code before deciding what to change.",
+                "- Inspect the rejected image paths, pixel-level repair instructions, and original plotting code before deciding what to change.",
                 "- Address the listed visual/content defects directly; do not replace the output with an unrelated simpler chart.",
+                "- Start from the captured plotting script and make the smallest targeted edits necessary.",
                 "- Regenerate the required results and return JSON-only with canonical `results/...` and `scripts/...` artifact paths.",
             ]
         )

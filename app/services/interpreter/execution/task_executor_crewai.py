@@ -720,6 +720,7 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             else ""
         )
         budget = max(1, min(3, int(figure_budget or 1)))
+        nature_style_contract = self._nature_figure_style_contract()
         return f"""You are the visualization portfolio planner for one scientific analysis node.
 
 ## Task
@@ -740,6 +741,9 @@ Do not require duplicate copies of the same figure under both `results/` and `ou
 If the task explicitly asks for a volcano plot, treat it as a significance scatter plot with threshold lines, not as a PCA/UMAP-style embedding view.
 Plan a compact figure pack, not a gallery dump. Each planned figure must support a distinct report claim.
 If the data only support one honest figure, plan one figure and explain that via implementation notes.
+Apply the Nature Figure Style Contract as a hard requirement. Every planned figure must include palette/style implementation notes and quality checks that verify the contract.
+
+{nature_style_contract}
 
 ## Upstream Context
 {dep_context or "(none)"}
@@ -796,6 +800,7 @@ Return only one JSON object:
             else ""
         )
         budget = max(1, min(3, int(figure_budget or 1)))
+        nature_style_contract = self._nature_figure_style_contract()
         return f"""You are the visualization critic for one scientific analysis node.
 
 The prior tasks already produced:
@@ -813,6 +818,9 @@ Do not recommend a redraw solely because a figure is missing from `output/` or t
 Do not require duplicate copies of the same figure in multiple directories.
 If the task explicitly asks for a volcano plot, judge it as a significance scatter plot with threshold lines. Do not require PCA/UMAP/embedding-style semantics for volcano outputs.
 Approve partial packs when at least one high-quality, non-duplicate figure was produced and missing auxiliaries are not essential.
+Treat the Nature Figure Style Contract as an acceptance criterion. Recommend redraw when the output uses arbitrary/random saturated colors, a rainbow categorical palette, inconsistent method/group colors across panels, red/green as the only category distinction, or no stated use of `PALETTE`/`PALETTE_NMI_PASTEL` in the plotting method.
+
+{nature_style_contract}
 
 ## Figure Reference Summary
 {reference_summary}
@@ -1214,6 +1222,10 @@ Host absolute Windows paths are references only. Use workspace-relative paths fo
 21. If one auxiliary figure fails but at least one high-quality planned figure is written, return `status=success` with the successful artifacts and put the skipped/failed auxiliary in `warnings`.
 22. For genomic coordinates, normalize chromosome naming before joins or overlaps, for example map `1` and `chr1` to the same chromosome naming convention.
 23. For aggregated numeric result tables, verify the claimed signal columns are not entirely missing/NaN before returning `status=success`; if they are all missing, fix parsing, joins, coordinate normalization, or aggregation first.
+24. For visualization tasks, define and use either `PALETTE` or `PALETTE_NMI_PASTEL` from the Nature Figure Style Contract in the plotting script.
+25. For visualization tasks, do not use ad hoc random colors, rainbow categorical palettes, or unrelated high-saturation color cycles.
+26. For visualization tasks, keep the same group/method color mapping across every emitted panel and figure.
+27. For visualization tasks, mention the applied Nature palette contract in `methods`; if a domain-specific exception was required, explain it in `warnings`.
 
 ## Task
 - Title: {task_title}

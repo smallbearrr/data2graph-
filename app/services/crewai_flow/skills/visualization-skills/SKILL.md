@@ -10,7 +10,9 @@ This is the umbrella visualization skill. It replaces the old `visualization-gen
 
 ## Routing
 
+- For all scientific, manuscript, report-ready, bioinformatics, or academic plotting tasks, apply the `nature-figure-style` contract by default before any specialized chart-family skill. This is mandatory for consistent publication-style layout and color semantics.
 - Prefer specialized skills under `visualization-skills/*` when the request is specific:
+	- `nature-figure-style`
 	- `advanced-scientific-plots`
 	- `bio-data-visualization-circos-plots`
 	- `bio-data-visualization-network-visualization`
@@ -33,6 +35,11 @@ This is the umbrella visualization skill. It replaces the old `visualization-gen
 - Do not use `plt.show()`.
 - Use English-only text in titles, labels, and legends.
 - Keep plots reproducible and data-grounded; no demo/mock values.
+- Use Nature-style figure defaults for scientific outputs: restrained palette, white plot background, clear typography, and consistent method/group colors across panels.
+- Plotting scripts must define and use either `PALETTE` or `PALETTE_NMI_PASTEL` from `nature-figure-style`, unless the user explicitly provides a domain-specific palette.
+- Default to `PALETTE_NMI_PASTEL` for dense multi-panel method comparisons; use semantic `PALETTE` for simpler single-chart figures.
+- Reserve green/red mainly for improvements, drops, and directional cues. Do not use red/green as the only category distinction.
+- Avoid rainbow categorical palettes, arbitrary saturated colors, and inconsistent recoloring of the same entity across figures.
 
 ## Supported Chart Types
 

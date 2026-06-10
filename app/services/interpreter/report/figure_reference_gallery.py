@@ -936,6 +936,72 @@ class FigureCritic:
                 return output_candidate.resolve()
         return None
 
+    @classmethod
+    def _audit_nature_palette_contract(
+        cls,
+        *,
+        artifacts: Sequence[str],
+        output_dir: Optional[Path | str],
+    ) -> Tuple[List[str], List[str]]:
+        script_paths = [
+            str(path)
+            for path in artifacts
+            if str(path or "").strip().lower().endswith(".py")
+        ]
+        if not script_paths:
+            return [], []
+
+        plotting_tokens = (
+            "matplotlib",
+            "seaborn",
+            "plt.",
+            "sns.",
+            "savefig",
+            "scatter",
+            "bar(",
+            "barh(",
+            "imshow",
+            "heatmap",
+            "plot(",
+        )
+        palette_markers = (
+            "PALETTE_NMI_PASTEL",
+            "PALETTE",
+            "#0F4D92",
+            "#3775BA",
+            "#484878",
+            "#7884B4",
+            "#E4CCD8",
+            "#F0C0CC",
+        )
+        plotting_scripts: List[str] = []
+        scripts_with_palette: List[str] = []
+
+        for script_path in script_paths:
+            resolved = cls._resolve_figure_path(script_path, output_dir)
+            if resolved is None or not resolved.is_file():
+                continue
+            try:
+                code = resolved.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            lower_code = code.lower()
+            if not any(token.lower() in lower_code for token in plotting_tokens):
+                continue
+            plotting_scripts.append(script_path)
+            if any(marker in code for marker in palette_markers):
+                scripts_with_palette.append(script_path)
+
+        if not plotting_scripts or scripts_with_palette:
+            return [], []
+
+        return (
+            [
+                "Plotting scripts were produced, but none define or use the required Nature palette contract (`PALETTE` or `PALETTE_NMI_PASTEL`)."
+            ],
+            ["nature_palette_contract_missing"],
+        )
+
     @staticmethod
     def _deterministic_visual_audit(
         *,
@@ -1458,6 +1524,15 @@ Return exactly one JSON object with this schema and no markdown:
             issues.append("The figure set is unusually fragmented for this task; prefer a compact figure pack with only essential auxiliaries.")
             flags.append("figure_set_fragmented")
 
+        palette_issues, palette_flags = self._audit_nature_palette_contract(
+            artifacts=artifacts,
+            output_dir=output_dir,
+        )
+        if palette_issues:
+            issues.extend(palette_issues)
+        if palette_flags:
+            flags.extend(palette_flags)
+
         visual_audits, visual_issues, visual_flags, visual_guidance, _visual_warnings = self._run_visual_audits(
             plot_family=plot_family,
             task_title=task_title,
@@ -1484,6 +1559,7 @@ Return exactly one JSON object with this schema and no markdown:
             "Regenerate the figure set with the critique addressed.",
             "- Keep the same analytical result, but make the saved artifact names and figure structure match the requested plot family.",
             "- Produce one strong summary figure first and keep only auxiliary figures that add a distinct report claim.",
+            "- Apply the Nature palette contract in plotting code by defining and using `PALETTE` or `PALETTE_NMI_PASTEL` with consistent method/group colors.",
         ]
         if flags:
             revised_lines.append("- Critique flags: " + ", ".join(flags))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -34,6 +34,9 @@ class FigurePlanPayload(BaseModel):
     plot_family: str = Field(default="comparison")
     visualization_role: str = Field(default="")
     visual_goal: str = Field(default="")
+    complex_visual_type: Optional[str] = Field(default=None)
+    complex_visual_required: Optional[bool] = Field(default=None)
+    complex_visual_rationale: Optional[str] = Field(default=None)
     artifact_name: str = Field(default="")
     implementation_notes: List[str] = Field(default_factory=list)
     artifact_requirements: List[str] = Field(default_factory=list)
@@ -47,6 +50,9 @@ class VisualizationPlanPayload(BaseModel):
     visual_goal: str = Field(default="")
     visualization_role: str = Field(default="")
     figure_budget: int = Field(default=1)
+    complex_visual_type: Optional[str] = Field(default=None)
+    complex_visual_required: Optional[bool] = Field(default=None)
+    complex_visual_rationale: Optional[str] = Field(default=None)
     figure_plans: List[FigurePlanPayload] = Field(default_factory=list)
     implementation_notes: List[str] = Field(default_factory=list)
     artifact_requirements: List[str] = Field(default_factory=list)

@@ -26,6 +26,9 @@ class DecompositionChild(BaseModel):
     visualization_role: Optional[str] = None
     figure_budget: Optional[int] = None
     figure_intent: Optional[str] = None
+    complex_visual_type: Optional[str] = None
+    complex_visual_required: Optional[bool] = None
+    complex_visual_rationale: Optional[str] = None
     uses_upstream_structured_artifacts: Optional[bool] = None
     dependencies: list[int] = Field(default_factory=list)
     leaf: bool = False
@@ -138,6 +141,29 @@ class DecompositionChild(BaseModel):
         data["visualization_role"] = visualization_role or None
         figure_intent = str(data.get("figure_intent") or raw_meta.get("figure_intent") or "").strip()
         data["figure_intent"] = figure_intent or None
+        complex_visual_type = str(
+            data.get("complex_visual_type") or raw_meta.get("complex_visual_type") or ""
+        ).strip().lower()
+        data["complex_visual_type"] = complex_visual_type or None
+        complex_visual_rationale = str(
+            data.get("complex_visual_rationale") or raw_meta.get("complex_visual_rationale") or ""
+        ).strip()
+        data["complex_visual_rationale"] = complex_visual_rationale or None
+        raw_complex_required = data.get(
+            "complex_visual_required",
+            raw_meta.get("complex_visual_required"),
+        )
+        if raw_complex_required is None:
+            data["complex_visual_required"] = None
+        elif isinstance(raw_complex_required, str):
+            data["complex_visual_required"] = raw_complex_required.strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        else:
+            data["complex_visual_required"] = bool(raw_complex_required)
         raw_budget = data.get("figure_budget", raw_meta.get("figure_budget"))
         try:
             budget_value = int(raw_budget) if raw_budget is not None and str(raw_budget).strip() else None

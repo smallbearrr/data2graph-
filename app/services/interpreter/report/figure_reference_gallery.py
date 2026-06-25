@@ -31,6 +31,7 @@ SUPPORTED_PLOT_FAMILIES = {
     "quality-control",
     "network",
     "circos",
+    "composite",
 }
 
 _GALLERY_ROOT = Path(__file__).resolve().parents[4] / "assets" / "figure_reference_gallery"
@@ -256,6 +257,25 @@ _PLOT_FAMILY_SYNONYMS: Dict[str, Tuple[str, ...]] = {
         "ring",
         "ideogram",
     ),
+    "composite": (
+        "composite",
+        "integrated",
+        "matrix-link",
+        "mantel",
+        "sankey",
+        "alluvial",
+        "parallel sets",
+        "upset",
+        "clustered",
+        "dendrogram",
+        "hierarchy",
+        "sunburst",
+        "treemap",
+        "parallel coordinates",
+        "bubble matrix",
+        "genomic track",
+        "streamgraph",
+    ),
 }
 
 _REFERENCE_FAMILY_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -271,6 +291,7 @@ _REFERENCE_FAMILY_ALIASES: Dict[str, Tuple[str, ...]] = {
     "quality-control": ("distribution", "heatmap", "comparison"),
     "network": ("heatmap", "ranked-comparison"),
     "circos": ("network", "pathway-network", "heatmap"),
+    "composite": ("heatmap", "network", "pathway-network", "circos", "ranked-comparison"),
 }
 
 
@@ -323,6 +344,30 @@ def _parse_canvas_ratio(visual_intent: str) -> str:
 
 def _derive_plot_family(*, visual_intent: str, original_category: str) -> str:
     text = f"{visual_intent}\n{original_category}".lower()
+    if any(
+        token in text
+        for token in (
+            "mantel",
+            "matrix-link",
+            "matrix link",
+            "sankey",
+            "alluvial",
+            "parallel sets",
+            "upset",
+            "clustermap",
+            "clustered heatmap",
+            "dendrogram",
+            "sunburst",
+            "treemap",
+            "parallel coordinates",
+            "bubble matrix",
+            "genomic track",
+            "streamgraph",
+            "composite figure",
+            "integrated figure",
+        )
+    ):
+        return "composite"
     if any(token in text for token in _PLOT_FAMILY_SYNONYMS["heatmap"]):
         return "heatmap"
     if any(token in text for token in _PLOT_FAMILY_SYNONYMS["circos"]):
@@ -370,6 +415,8 @@ def _derive_style_cues(*, plot_family: str, visual_intent: str, original_categor
         cues.extend(["spread-and-outliers", "distribution-shape"])
     elif plot_family == "circos":
         cues.extend(["circular-layout", "ribbon-links", "concentric-rings"])
+    elif plot_family == "composite":
+        cues.extend(["linked-views", "structural-complexity", "integrated-evidence"])
     if any(token in text for token in ("legend", "legends")):
         cues.append("external-legend")
     if any(token in text for token in ("error bar", "error bars", "std", "confidence interval")):
@@ -406,6 +453,8 @@ def _derive_layout_motifs(*, visual_intent: str, plot_family: str, style_cues: S
         motifs.append("tight-matrix")
     if plot_family == "circos":
         motifs.extend(["circular-track-layout", "curved-link-bundles"])
+    if plot_family == "composite":
+        motifs.extend(["linked-panels", "matrix-or-relation-layout"])
     if any(token in text for token in ("title", "titled")):
         motifs.append("explicit-panel-titles")
     return list(dict.fromkeys(motifs))
@@ -825,8 +874,13 @@ class FigureReferenceRetriever:
         elif plot_family == "circos":
             lines.append("- Figure structure: use concentric circular tracks for ordered genomic/entity axes with curved ribbons only for explicit links.")
             lines.append("- Data mapping: keep sectors ordered, track semantics distinct, and link opacity low enough to avoid a dense hairball.")
+        elif plot_family == "composite":
+            lines.append("- Figure structure: use a genuinely structural complex view such as matrix plus arcs/links, Sankey/alluvial/parallel sets, UpSet, clustered matrix with dendrogram/annotation tracks, hierarchy, genomic tracks, or parallel coordinates.")
+            lines.append("- Data mapping: at least one panel or layer must encode explicit relationships, memberships, flows, hierarchy, matrix structure, genomic/spatial position, or multivariate profiles.")
+            lines.append("- Ordinary grouped bars, line charts, boxplots, scatters, violins, lollipops, and simple small multiples do not satisfy a composite requirement by themselves.")
         elif plot_family == "composition":
             lines.append("- Figure structure: prefer stacked bars or proportional small multiples over pie charts.")
+        lines.append("- Style: use a low-saturation cool-toned scientific color style with only one restrained warm accent for highlighted results; avoid rainbow, jet, neon, highly saturated, or decorative palettes.")
         lines.append("- Figure pack policy: produce 1-3 distinct reportable views only when each view supports a different textual claim.")
         lines.append("- Titles/labels: make the chart self-explanatory without long captions embedded inside the canvas.")
         lines.append("- Legend policy: keep legends away from dense marks and remove redundant legend entries.")
@@ -936,72 +990,6 @@ class FigureCritic:
                 return output_candidate.resolve()
         return None
 
-    @classmethod
-    def _audit_nature_palette_contract(
-        cls,
-        *,
-        artifacts: Sequence[str],
-        output_dir: Optional[Path | str],
-    ) -> Tuple[List[str], List[str]]:
-        script_paths = [
-            str(path)
-            for path in artifacts
-            if str(path or "").strip().lower().endswith(".py")
-        ]
-        if not script_paths:
-            return [], []
-
-        plotting_tokens = (
-            "matplotlib",
-            "seaborn",
-            "plt.",
-            "sns.",
-            "savefig",
-            "scatter",
-            "bar(",
-            "barh(",
-            "imshow",
-            "heatmap",
-            "plot(",
-        )
-        palette_markers = (
-            "PALETTE_NMI_PASTEL",
-            "PALETTE",
-            "#0F4D92",
-            "#3775BA",
-            "#484878",
-            "#7884B4",
-            "#E4CCD8",
-            "#F0C0CC",
-        )
-        plotting_scripts: List[str] = []
-        scripts_with_palette: List[str] = []
-
-        for script_path in script_paths:
-            resolved = cls._resolve_figure_path(script_path, output_dir)
-            if resolved is None or not resolved.is_file():
-                continue
-            try:
-                code = resolved.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                continue
-            lower_code = code.lower()
-            if not any(token.lower() in lower_code for token in plotting_tokens):
-                continue
-            plotting_scripts.append(script_path)
-            if any(marker in code for marker in palette_markers):
-                scripts_with_palette.append(script_path)
-
-        if not plotting_scripts or scripts_with_palette:
-            return [], []
-
-        return (
-            [
-                "Plotting scripts were produced, but none define or use the required Nature palette contract (`PALETTE` or `PALETTE_NMI_PASTEL`)."
-            ],
-            ["nature_palette_contract_missing"],
-        )
-
     @staticmethod
     def _deterministic_visual_audit(
         *,
@@ -1048,6 +1036,7 @@ class FigureCritic:
             "labels_ok": True,
             "layout_ok": True,
             "clipping_ok": True,
+            "palette_ok": True,
             "nonwhite_fraction": round(full_nonwhite, 5),
         }
 
@@ -1060,6 +1049,40 @@ class FigureCritic:
 
         task_text = f"{task_title}\n{task_description}".lower()
         family_text = str(plot_family or "").strip().lower()
+        try:
+            import colorsys
+
+            visible_pixels = arr[nonwhite]
+            if visible_pixels.size:
+                sample = visible_pixels.reshape(-1, 3)
+                if sample.shape[0] > 50000:
+                    sample = sample[:: max(1, sample.shape[0] // 50000)]
+                hsv = np.asarray([colorsys.rgb_to_hsv(*(pixel / 255.0)) for pixel in sample], dtype=float)
+                saturation = hsv[:, 1]
+                value = hsv[:, 2]
+                high_sat_fraction = float(((saturation > 0.72) & (value > 0.45)).mean())
+                neon_fraction = float(((saturation > 0.82) & (value > 0.78)).mean())
+                hue_bins = np.histogram(hsv[saturation > 0.45, 0], bins=12, range=(0.0, 1.0))[0]
+                active_hue_bins = int((hue_bins > max(15, sample.shape[0] * 0.006)).sum())
+                checks.update(
+                    {
+                        "high_saturation_fraction": round(high_sat_fraction, 5),
+                        "neon_fraction": round(neon_fraction, 5),
+                        "active_hue_bins": active_hue_bins,
+                    }
+                )
+                explicit_palette_exception = any(
+                    token in task_text
+                    for token in ("rainbow required", "jet required", "spectral colormap", "full spectrum")
+                )
+                if not explicit_palette_exception and (neon_fraction > 0.18 or (high_sat_fraction > 0.36 and active_hue_bins >= 6)):
+                    issues.append(
+                        "The palette appears rainbow/neon/highly saturated instead of the required restrained cool-toned scientific style."
+                    )
+                    checks["palette_ok"] = False
+        except Exception:
+            pass
+
         is_circos = family_text == "circos" or any(
             token in task_text
             for token in (
@@ -1184,11 +1207,42 @@ class FigureCritic:
         task_description: str,
         artifact_path: str,
     ) -> str:
+        task_text = f"{task_title}\n{task_description}".lower()
         circos_block = ""
         if str(plot_family or "").strip().lower() == "circos":
             circos_block = """
 For circos/chord/genomic circular figures, fail the image if it is not a single coherent circular genome layout, if the center or inner rings are dominated by meaningless blank space, if tracks/links do not form an integrated circular structure, or if labels/legend severely cover the circular data marks.
 Be especially strict about annular data tracks: fail if a middle ring or inner track appears as a mostly empty white annulus, if a data-bearing ring has large unexplained blank arcs, or if central links are too faint/sparse to occupy the intended inner circular region. A decorative spacer ring does not count as data.
+"""
+        complex_required = str(plot_family or "").strip().lower() == "composite" or any(
+            token in task_text
+            for token in (
+                "complex visual required",
+                "matrix-link",
+                "mantel",
+                "sankey",
+                "alluvial",
+                "parallel sets",
+                "upset",
+                "clustered-matrix",
+                "clustered heatmap",
+                "dendrogram",
+                "hierarchy",
+                "sunburst",
+                "treemap",
+                "parallel coordinates",
+                "bubble matrix",
+                "genomic track",
+                "spatial-genomic",
+                "temporal-flow",
+                "streamgraph",
+            )
+        )
+        complex_block = ""
+        if complex_required:
+            complex_block = """
+For required complex/composite figures, fail the image if the visible result is only an ordinary grouped comparison, bar chart, line chart, boxplot, scatterplot, violin plot, lollipop plot, or simple small multiple.
+Pass only if a real structural layer is visible: matrix plus arcs/links, node-link relationships, flow bands, set intersections, hierarchy, dendrogram/annotation tracks, genomic/spatial tracks, or multivariate profile geometry. A decorative multi-panel layout without structural relationships does not count.
 """
         design_principles_block = ""
         if FigureCritic._read_bool_env("FIGURE_DESIGN_PRINCIPLES_ENABLED", default=True):
@@ -1199,6 +1253,7 @@ Apply these manuscript figure design principles during review:
 - The layout should make comparison auditable through aligned axes, ordered sectors/rows, reference geometry, or readable legends when those are needed for interpretation.
 - Typography should form a clear hierarchy; fail severe label overlap, clipped labels, or annotations/legends that obscure data marks.
 - Colors should have consistent semantics and should not hide signed effects, ordered magnitudes, or categorical classes through ambiguous palettes.
+- Enforce a low-saturation cool-toned scientific color style with only one restrained warm accent for highlights; fail rainbow/jet, neon, highly saturated, or decorative palettes unless explicitly required by the task.
 - Titles, panel structure, and visible plotted content should agree; fail caption/title-panel mismatch when it is apparent from the canvas.
 """
         return f"""You are a strict visual-content reviewer for scientific visualization artifacts.
@@ -1210,14 +1265,17 @@ Task description: {task_description}
 Expected plot family: {plot_family or "unknown"}
 Artifact path: {artifact_path}
 {circos_block}
+{complex_block}
 {design_principles_block}
 
 Check these visual failure modes:
 1. Structural error: the figure type/layout is visibly wrong, broken, fragmented, or not a coherent visualization.
 2. Obvious blankness: the main plotting area or expected inner region is mostly empty for no clear reason.
-3. Severe label overlap: labels, tick text, annotations, or legend text overlap enough to make the figure unreadable.
+3. Severe label overlap: labels, tick text, annotations, or legend text overlap enough to make the figure unreadable or to obscure data marks.
 4. Layout problem: legend, title, labels, or panels cover the data, collide with each other, or are badly mispositioned.
 5. Clipping/cropping: important text or plot elements are cut off by image boundaries.
+6. Palette violation: rainbow/jet/neon/highly saturated/decorative palettes, or inconsistent color semantics, when the task does not explicitly require them.
+7. Complex-figure drift: a required complex/composite output is visibly downgraded to an ordinary chart family.
 
 Use severity:
 - "fail" only for severe visible problems that require regenerating the figure.
@@ -1400,6 +1458,33 @@ Return exactly one JSON object with this schema and no markdown:
         flags: List[str] = []
         basenames = [Path(path).name.lower() for path in figure_paths]
         text = f"{task_title}\n{task_description}\n{structured_results_summary}".lower()
+        task_implies_complex = plot_family == "composite" or any(
+            token in text
+            for token in (
+                "complex visual required",
+                "matrix-link",
+                "matrix link",
+                "mantel",
+                "sankey",
+                "alluvial",
+                "parallel sets",
+                "upset",
+                "clustered-matrix",
+                "clustered heatmap",
+                "dendrogram",
+                "hierarchy",
+                "sunburst",
+                "treemap",
+                "parallel coordinates",
+                "bubble matrix",
+                "genomic track",
+                "spatial-genomic",
+                "temporal-flow",
+                "streamgraph",
+            )
+        )
+        if task_implies_complex and plot_family not in {"composite", "circos", "network", "pathway-network"}:
+            plot_family = "composite"
 
         if not figure_paths:
             return FigureCritiqueResult(
@@ -1503,6 +1588,55 @@ Return exactly one JSON object with this schema and no markdown:
             if not any(token in name for name in basenames for token in ("circos", "chord", "circular", "ribbon", "synteny")):
                 issues.append("Expected a circos/chord-style circular relationship artifact, but no saved figure path makes that clear.")
                 flags.append("plot_family_drift")
+        elif plot_family == "composite":
+            complex_tokens = (
+                "composite",
+                "integrated",
+                "matrix_link",
+                "matrix-link",
+                "matrixlink",
+                "mantel",
+                "correlation_network",
+                "sankey",
+                "alluvial",
+                "parallel_sets",
+                "parallel-sets",
+                "upset",
+                "clustered",
+                "clustermap",
+                "dendrogram",
+                "hierarchy",
+                "sunburst",
+                "treemap",
+                "parallel_coordinates",
+                "parallel-coordinates",
+                "bubble_matrix",
+                "bubble-matrix",
+                "genomic_track",
+                "genome_track",
+                "streamgraph",
+                "network",
+                "flow",
+            )
+            if not any(token in name for name in basenames for token in complex_tokens):
+                issues.append("Expected a structurally complex/composite figure artifact, but no saved figure path signals matrix-link, flow, set-overlap, hierarchy, network, genomic-track, or multivariate structure.")
+                flags.append("plot_family_drift")
+            ordinary_only_tokens = (
+                "bar",
+                "bars",
+                "box",
+                "boxplot",
+                "violin",
+                "scatter",
+                "line",
+                "lollipop",
+                "comparison",
+                "summary",
+                "benchmark",
+            )
+            if basenames and all(any(token in name for token in ordinary_only_tokens) for name in basenames):
+                issues.append("The composite requirement appears to have been downgraded to ordinary comparison-style artifacts.")
+                flags.append("complex_visual_downgraded")
         elif plot_family == "composition":
             if not any(token in name for name in basenames for token in ("composition", "proportion", "fraction", "stacked", "breakdown")):
                 issues.append("Expected a composition-oriented artifact, but no saved figure path makes that clear.")
@@ -1523,15 +1657,6 @@ Return exactly one JSON object with this schema and no markdown:
         if len(figure_paths) > 6:
             issues.append("The figure set is unusually fragmented for this task; prefer a compact figure pack with only essential auxiliaries.")
             flags.append("figure_set_fragmented")
-
-        palette_issues, palette_flags = self._audit_nature_palette_contract(
-            artifacts=artifacts,
-            output_dir=output_dir,
-        )
-        if palette_issues:
-            issues.extend(palette_issues)
-        if palette_flags:
-            flags.extend(palette_flags)
 
         visual_audits, visual_issues, visual_flags, visual_guidance, _visual_warnings = self._run_visual_audits(
             plot_family=plot_family,
@@ -1559,8 +1684,13 @@ Return exactly one JSON object with this schema and no markdown:
             "Regenerate the figure set with the critique addressed.",
             "- Keep the same analytical result, but make the saved artifact names and figure structure match the requested plot family.",
             "- Produce one strong summary figure first and keep only auxiliary figures that add a distinct report claim.",
-            "- Apply the Nature palette contract in plotting code by defining and using `PALETTE` or `PALETTE_NMI_PASTEL` with consistent method/group colors.",
+            "- Keep labels, legends, axes, and visual encodings readable and consistent across panels.",
+            "- Use a low-saturation cool-toned scientific color style with only one restrained warm accent; avoid rainbow, jet, neon, highly saturated, and decorative palettes.",
         ]
+        if task_implies_complex:
+            revised_lines.append(
+                "- Preserve the required structural complex visualization; ordinary grouped bars/lines/boxplots/scatters/violins/lollipops/simple small multiples do not satisfy it."
+            )
         if flags:
             revised_lines.append("- Critique flags: " + ", ".join(flags))
         if reference_summary:

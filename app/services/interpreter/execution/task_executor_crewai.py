@@ -623,6 +623,21 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
                 plot_family = "embedding"
             elif "bland-altman" in task_text:
                 plot_family = "comparison"
+        complex_visual_type = self._normalize_complex_visual_type(profile.get("complex_visual_type"))
+        if analysis_mode == "visualization" and not complex_visual_type:
+            complex_visual_type = self._infer_complex_visual_type(task_title, task_description)
+        raw_complex_required = profile.get("complex_visual_required")
+        if isinstance(raw_complex_required, str):
+            complex_visual_required = raw_complex_required.strip().lower() in {"1", "true", "yes", "on"}
+        elif raw_complex_required is None:
+            complex_visual_required = bool(complex_visual_type)
+        else:
+            complex_visual_required = bool(raw_complex_required)
+        complex_visual_rationale = str(profile.get("complex_visual_rationale") or "").strip()
+        if analysis_mode == "visualization" and complex_visual_type:
+            complex_family = self._plot_family_for_complex_visual_type(complex_visual_type)
+            if complex_family and plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+                plot_family = complex_family
         visual_goal = str(profile.get("visual_goal") or "").strip()
         if analysis_mode == "visualization" and not visual_goal:
             visual_goal = self._infer_plot_goal(
@@ -630,6 +645,10 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
                 task_title=task_title,
                 task_description=task_description,
             )
+        if analysis_mode == "visualization" and complex_visual_type:
+            visual_goal_lower = visual_goal.lower()
+            if not visual_goal or any(token in visual_goal_lower for token in ("bar chart", "grouped comparison")):
+                visual_goal = self._complex_visual_goal(complex_visual_type)
         if analysis_mode == "visualization":
             visual_goal_lower = visual_goal.lower()
             confidence_first_goal = (
@@ -671,6 +690,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
                 visualization_role=visualization_role or "supporting-evidence",
                 configured_budget=profile.get("figure_budget"),
             )
+            if complex_visual_type and profile.get("figure_budget") is None:
+                figure_budget = 3
         figure_intent = str(profile.get("figure_intent") or "").strip()
         if analysis_mode == "visualization" and not figure_intent:
             figure_intent = visual_goal or "Provide report-ready visual evidence for the analysis result."
@@ -684,6 +705,11 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             "visualization_role": visualization_role or None,
             "figure_budget": figure_budget,
             "figure_intent": figure_intent or None,
+            "complex_visual_type": complex_visual_type or None,
+            "complex_visual_required": complex_visual_required if analysis_mode == "visualization" else None,
+            "complex_visual_rationale": complex_visual_rationale or (
+                self._complex_visual_goal(complex_visual_type) if complex_visual_type else None
+            ),
             "uses_upstream_structured_artifacts": uses_structured,
         }
 
@@ -699,6 +725,9 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
         visualization_role: str = "",
         figure_budget: int = 1,
         figure_intent: str = "",
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
         reference_context: Dict[str, Any],
         critique_feedback: str = "",
     ) -> str:
@@ -720,7 +749,20 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             else ""
         )
         budget = max(1, min(3, int(figure_budget or 1)))
-        nature_style_contract = self._nature_figure_style_contract()
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
+        complex_rationale_json = (complex_visual_rationale or "").replace('"', "'")
+        complex_required_json = (
+            bool(normalized_complex_type)
+            if complex_visual_required is None
+            else bool(complex_visual_required)
+        )
         return f"""You are the visualization portfolio planner for one scientific analysis node.
 
 ## Task
@@ -732,6 +774,7 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
 - Visualization role: {visualization_role or "supporting-evidence"}
 - Figure budget: produce 1-{budget} final reportable figure(s)
 - Figure intent: {figure_intent or "Provide visual evidence for downstream report claims."}
+{complex_block}
 
 When the task description offers multiple visualization options, prefer the first option whose required signals are actually present in the upstream context.
 Do not replace a confidence-based plot with a length-based plot unless the confidence-based route is impossible from the available data.
@@ -741,9 +784,8 @@ Do not require duplicate copies of the same figure under both `results/` and `ou
 If the task explicitly asks for a volcano plot, treat it as a significance scatter plot with threshold lines, not as a PCA/UMAP-style embedding view.
 Plan a compact figure pack, not a gallery dump. Each planned figure must support a distinct report claim.
 If the data only support one honest figure, plan one figure and explain that via implementation notes.
-Apply the Nature Figure Style Contract as a hard requirement. Every planned figure must include palette/style implementation notes and quality checks that verify the contract.
-
-{nature_style_contract}
+Figure style: {self._scientific_color_style_contract()}
+Every planned figure must include implementation notes and quality checks for readability, layout, label placement, and data-grounded visual encoding.
 
 ## Upstream Context
 {dep_context or "(none)"}
@@ -757,16 +799,22 @@ Apply the Nature Figure Style Contract as a hard requirement. Every planned figu
 
 Return only one JSON object:
 {{
-  "plot_family": "scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos",
+  "plot_family": "scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos|composite",
   "visual_goal": "one concise sentence",
   "visualization_role": "data-overview|core-result|quality-control|ranking|uncertainty|mechanism|supporting-evidence",
   "figure_budget": {budget},
+  "complex_visual_type": "{normalized_complex_type or ''}",
+  "complex_visual_required": {str(complex_required_json).lower()},
+  "complex_visual_rationale": "{complex_rationale_json}",
   "figure_plans": [
     {{
       "title": "short figure title",
       "plot_family": "one plot family from the allowed list",
       "visualization_role": "role for this figure",
       "visual_goal": "the claim this figure should support",
+      "complex_visual_type": "optional complex visual type if this figure carries the structural complex requirement",
+      "complex_visual_required": false,
+      "complex_visual_rationale": "optional data-grounded rationale",
       "artifact_name": "results/descriptive_filename.png",
       "implementation_notes": ["how this figure should be constructed"],
       "artifact_requirements": ["what files should be saved for this figure"],
@@ -787,6 +835,9 @@ Return only one JSON object:
         visual_goal: str,
         visualization_role: str = "",
         figure_budget: int = 1,
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
         reference_context: Dict[str, Any],
         deterministic_feedback: str = "",
     ) -> str:
@@ -800,7 +851,14 @@ Return only one JSON object:
             else ""
         )
         budget = max(1, min(3, int(figure_budget or 1)))
-        nature_style_contract = self._nature_figure_style_contract()
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
         return f"""You are the visualization critic for one scientific analysis node.
 
 The prior tasks already produced:
@@ -813,14 +871,15 @@ The prior tasks already produced:
 - Visual goal: {visual_goal or "Produce a publication-ready figure grounded in the computed results."}
 - Visualization role: {visualization_role or "supporting-evidence"}
 - Expected figure budget: 1-{budget} final reportable figure(s)
+{complex_block}
 Treat `results/` as the canonical artifact directory.
 Do not recommend a redraw solely because a figure is missing from `output/` or the repository root if the same figure exists under `results/`.
 Do not require duplicate copies of the same figure in multiple directories.
 If the task explicitly asks for a volcano plot, judge it as a significance scatter plot with threshold lines. Do not require PCA/UMAP/embedding-style semantics for volcano outputs.
 Approve partial packs when at least one high-quality, non-duplicate figure was produced and missing auxiliaries are not essential.
-Treat the Nature Figure Style Contract as an acceptance criterion. Recommend redraw when the output uses arbitrary/random saturated colors, a rainbow categorical palette, inconsistent method/group colors across panels, red/green as the only category distinction, or no stated use of `PALETTE`/`PALETTE_NMI_PASTEL` in the plotting method.
-
-{nature_style_contract}
+Recommend redraw when the output has severe label overlap, clipped text, unreadable axes, misleading chart geometry, inconsistent group/method encoding across panels, or a palette that prevents the intended comparison from being read.
+Also recommend redraw for rainbow/jet/neon/highly saturated/decorative palettes unless the task explicitly requires them; expected style is: {self._scientific_color_style_contract()}
+If a complex visualization is required, recommend redraw when the figure is only an ordinary grouped comparison, bar chart, line chart, boxplot, scatterplot, violin plot, lollipop plot, or simple small multiple.
 
 ## Figure Reference Summary
 {reference_summary}
@@ -1222,10 +1281,10 @@ Host absolute Windows paths are references only. Use workspace-relative paths fo
 21. If one auxiliary figure fails but at least one high-quality planned figure is written, return `status=success` with the successful artifacts and put the skipped/failed auxiliary in `warnings`.
 22. For genomic coordinates, normalize chromosome naming before joins or overlaps, for example map `1` and `chr1` to the same chromosome naming convention.
 23. For aggregated numeric result tables, verify the claimed signal columns are not entirely missing/NaN before returning `status=success`; if they are all missing, fix parsing, joins, coordinate normalization, or aggregation first.
-24. For visualization tasks, define and use either `PALETTE` or `PALETTE_NMI_PASTEL` from the Nature Figure Style Contract in the plotting script.
-25. For visualization tasks, do not use ad hoc random colors, rainbow categorical palettes, or unrelated high-saturation color cycles.
-26. For visualization tasks, keep the same group/method color mapping across every emitted panel and figure.
-27. For visualization tasks, mention the applied Nature palette contract in `methods`; if a domain-specific exception was required, explain it in `warnings`.
+24. For visualization tasks, use this figure style contract unless the task explicitly requires another domain palette: {self._scientific_color_style_contract()}
+25. For visualization tasks, keep the same group/method encoding across every emitted panel and figure.
+26. For visualization tasks, if the planner or task contract requires a complex visualization, implement the requested structural form. Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not satisfy a complex visualization requirement.
+27. For visualization tasks, mention key visual encoding choices in `methods` when they affect interpretation.
 
 ## Task
 - Title: {task_title}
@@ -1546,6 +1605,11 @@ Return ONLY one JSON object with this schema:
         visualization_role = str(analysis_contract.get("visualization_role") or "").strip().lower()
         figure_budget = self._normalize_figure_budget(analysis_contract.get("figure_budget"), default=1)
         figure_intent = str(analysis_contract.get("figure_intent") or "").strip()
+        complex_visual_type = self._normalize_complex_visual_type(analysis_contract.get("complex_visual_type"))
+        complex_visual_required = analysis_contract.get("complex_visual_required")
+        if complex_visual_required is None:
+            complex_visual_required = bool(complex_visual_type)
+        complex_visual_rationale = str(analysis_contract.get("complex_visual_rationale") or "").strip()
         reference_context = self._prepare_figure_reference_context(
             task_title=task_title,
             task_description=task_description,
@@ -1572,8 +1636,21 @@ Return ONLY one JSON object with this schema:
             "If the planner includes `figure_plans`, treat every `artifact_name` inside them as a required canonical figure path. "
             "If the planner includes `figure_plans`, implement as many distinct reportable figures as the data support "
             f"within the 1-{figure_budget} figure budget. A partial pack is successful when at least one verified, "
-            "non-duplicate figure is saved and missing auxiliaries are listed in warnings."
+            "non-duplicate figure is saved and missing auxiliaries are listed in warnings.\n"
+            f"Figure style contract: {self._scientific_color_style_contract()}"
         )
+        complex_contract_block = self._complex_visual_contract_block(
+            complex_visual_type=complex_visual_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_contract_block:
+            base_executor_prompt = (
+                f"{base_executor_prompt}\n\n"
+                f"{complex_contract_block}\n"
+                "When this contract is active, modify the existing plotting code only where needed to produce "
+                "the required structural complex figure; do not replace it with a generic comparison chart."
+            )
 
         for attempt in range(1, max_attempts + 1):
             planner_prompt = self._build_visualization_planner_prompt(
@@ -1586,6 +1663,9 @@ Return ONLY one JSON object with this schema:
                 visualization_role=visualization_role or "",
                 figure_budget=figure_budget,
                 figure_intent=figure_intent or "",
+                complex_visual_type=complex_visual_type,
+                complex_visual_required=complex_visual_required,
+                complex_visual_rationale=complex_visual_rationale,
                 reference_context=reference_context,
                 critique_feedback=critique_feedback,
             )
@@ -1595,6 +1675,9 @@ Return ONLY one JSON object with this schema:
                 visual_goal=visual_goal or "",
                 visualization_role=visualization_role or "",
                 figure_budget=figure_budget,
+                complex_visual_type=complex_visual_type,
+                complex_visual_required=complex_visual_required,
+                complex_visual_rationale=complex_visual_rationale,
                 reference_context=reference_context,
                 deterministic_feedback=critique_feedback,
             )
@@ -1641,11 +1724,14 @@ Return ONLY one JSON object with this schema:
 
                 deterministic_critic_summary: Dict[str, Any] = {}
                 if persisted_artifacts:
+                    critic_task_description = task_description
+                    if complex_contract_block:
+                        critic_task_description = f"{task_description}\n\n{complex_contract_block}"
                     try:
                         deterministic_critic_summary = self._get_figure_critic().critique(
                             plot_family=plot_family or "comparison",
                             task_title=task_title,
-                            task_description=task_description,
+                            task_description=critic_task_description,
                             artifacts=persisted_artifacts,
                             structured_results_summary="\n".join(key_results) or methods or summary,
                             reference_summary=reference_context.get("reference_summary"),
@@ -1780,6 +1866,9 @@ Return ONLY one JSON object with this schema:
                             "visualization_role": visualization_role or None,
                             "figure_budget": figure_budget,
                             "figure_intent": figure_intent or None,
+                            "complex_visual_type": complex_visual_type or None,
+                            "complex_visual_required": bool(complex_visual_required),
+                            "complex_visual_rationale": complex_visual_rationale or None,
                             "max_attempts": max_attempts,
                             "attempt_used": attempt,
                             "workspace_dir": self._code_workspace_directory(),
@@ -1898,6 +1987,9 @@ Return ONLY one JSON object with this schema:
                 "visualization_role": visualization_role or None,
                 "figure_budget": figure_budget,
                 "figure_intent": figure_intent or None,
+                "complex_visual_type": complex_visual_type or None,
+                "complex_visual_required": bool(complex_visual_required),
+                "complex_visual_rationale": complex_visual_rationale or None,
                 "workspace_dir": self._code_workspace_directory(),
                 "output_dir": str(Path(self.output_dir).resolve()),
                 "retry_history": list(retry_history),

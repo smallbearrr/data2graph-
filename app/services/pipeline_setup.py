@@ -44,6 +44,38 @@ PLOT_FAMILIES = {
     "quality-control",
     "network",
     "circos",
+    "composite",
+}
+
+SCIENTIFIC_COLOR_STYLE_CONTRACT = (
+    "Use a low-saturation cool-toned scientific color style, with only one restrained "
+    "warm accent color for highlighting key results. Avoid rainbow palettes, neon colors, "
+    "highly saturated colors, and decorative color schemes."
+)
+
+COMPLEX_VISUAL_TYPES = {
+    "matrix-link-composite",
+    "circos",
+    "chord",
+    "network",
+    "pathway-network",
+    "sankey",
+    "alluvial",
+    "parallel-sets",
+    "clustered-matrix",
+    "upset",
+    "hierarchy",
+    "multivariate",
+    "spatial-genomic-track",
+    "temporal-flow",
+    "composite",
+}
+
+COMPLEX_VISUAL_PLOT_FAMILIES = {
+    "composite",
+    "circos",
+    "network",
+    "pathway-network",
 }
 
 VISUALIZATION_KEYWORDS = [
@@ -77,6 +109,15 @@ VISUALIZATION_KEYWORDS = [
     "circos",
     "chord",
     "circular genome",
+    "sankey",
+    "alluvial",
+    "parallel sets",
+    "parallel coordinates",
+    "upset",
+    "sunburst",
+    "treemap",
+    "dendrogram",
+    "clustermap",
 ]
 
 VISUAL_EVIDENCE_SIGNALS = [
@@ -276,8 +317,129 @@ def _looks_like_data_preparation_task(*parts: str) -> bool:
     return not explicit_visual_action
 
 
+def _normalize_complex_visual_type(value: Any) -> Optional[str]:
+    normalized = str(value or "").strip().lower().replace("_", "-")
+    aliases = {
+        "matrix-link": "matrix-link-composite",
+        "matrix-network": "matrix-link-composite",
+        "correlation-network": "matrix-link-composite",
+        "mantel": "matrix-link-composite",
+        "chord-diagram": "chord",
+        "sankey-diagram": "sankey",
+        "alluvial-diagram": "alluvial",
+        "parallel-categories": "parallel-sets",
+        "clustermap": "clustered-matrix",
+        "clustered-heatmap": "clustered-matrix",
+        "set-overlap": "upset",
+        "upset-plot": "upset",
+        "tree": "hierarchy",
+        "sunburst": "hierarchy",
+        "treemap": "hierarchy",
+        "circle-packing": "hierarchy",
+        "parallel-coordinates": "multivariate",
+        "radar": "multivariate",
+        "spider": "multivariate",
+        "bubble-matrix": "multivariate",
+        "genomic-track": "spatial-genomic-track",
+        "genome-track": "spatial-genomic-track",
+        "streamgraph": "temporal-flow",
+        "river": "temporal-flow",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in COMPLEX_VISUAL_TYPES else None
+
+
+def _has_any(text: str, tokens: tuple[str, ...]) -> bool:
+    return any(token in text for token in tokens)
+
+
+def _infer_complex_visual_type(*parts: str) -> Optional[str]:
+    text = "\n".join(str(part or "") for part in parts).lower()
+    if not text.strip():
+        return None
+    if _has_any(text, ("mantel", "matrix-link", "matrix link", "correlation network")):
+        return "matrix-link-composite"
+    if _has_any(text, ("correlation matrix", "distance matrix", "pairwise matrix", "association matrix")) and _has_any(
+        text, ("arc", "arcs", "link", "links", "edge", "edges", "network", "relationship")
+    ):
+        return "matrix-link-composite"
+    if _has_any(text, ("circos", "circular genome", "circular genomic", "ribbon plot")):
+        return "circos"
+    if _has_any(text, ("chord diagram", "chord plot")):
+        return "chord"
+    if _has_any(text, ("sankey", "alluvial", "parallel sets", "parallel categories", "flow diagram")):
+        if "parallel" in text:
+            return "parallel-sets"
+        if "alluvial" in text:
+            return "alluvial"
+        return "sankey"
+    if _has_any(text, ("source", "target")) and (
+        _has_any(text, ("flow", "transition", "stage", "stages"))
+        or (_has_any(text, ("value", "weight")) and _has_any(text, ("sankey", "alluvial", "flow")))
+    ):
+        return "sankey"
+    if _has_any(text, ("edge list", "edges", "node", "nodes", "network", "graph topology", "interaction")):
+        return "pathway-network" if _has_any(text, ("pathway", "gene", "protein")) else "network"
+    if _has_any(text, ("clustermap", "clustered heatmap", "dendrogram", "annotation track", "sample x feature", "sample-by-feature")):
+        return "clustered-matrix"
+    if _has_any(text, ("upset", "set overlap", "set intersection", "multiple sets", "set membership")):
+        return "upset"
+    if _has_any(text, ("parent-child", "parent child", "taxonomy", "hierarchy", "hierarchical", "sunburst", "treemap", "circle packing")):
+        return "hierarchy"
+    if _has_any(text, ("parallel coordinates", "radar", "spider", "bubble matrix", "multivariate")):
+        return "multivariate"
+    if _has_any(text, ("chromosome", "genomic interval", "genome track", "genomic track", "sv link", "structural variant")):
+        return "spatial-genomic-track"
+    if _has_any(text, ("streamgraph", "river plot", "temporal flow", "timeline with dependencies", "gantt")):
+        return "temporal-flow"
+    if _has_any(text, ("cluster membership", "membership heatmap")) and _has_any(text, ("matrix", "heatmap", "network")):
+        return "clustered-matrix"
+    if _has_any(text, ("multi-panel", "multipanel", "integrated figure", "composite figure")) and _has_any(
+        text, ("matrix", "network", "flow", "hierarchy", "genomic", "set", "multivariate")
+    ):
+        return "composite"
+    return None
+
+
+def _complex_visual_goal(complex_visual_type: str) -> str:
+    goals = {
+        "matrix-link-composite": "Combine a matrix-like association view with explicit relationship arcs or links so pairwise structure and highlighted associations can be read together.",
+        "circos": "Show ordered sectors with sparse explicit links or tracks without inventing unsupported circular relationships.",
+        "chord": "Show weighted pairwise flows or relationships between sectors with readable ribbons or arcs.",
+        "network": "Expose explicit entity relationships using node-link structure rather than reducing the result to isolated bars.",
+        "pathway-network": "Connect biological entities or pathways into a readable mechanism-oriented relationship view.",
+        "sankey": "Show source-target-value flow across stages or categories with widths mapped to observed quantities.",
+        "alluvial": "Show category transitions across stages while preserving group continuity.",
+        "parallel-sets": "Show multi-dimensional categorical flow or overlap across ordered categorical dimensions.",
+        "clustered-matrix": "Show high-dimensional matrix structure with clustering or annotation tracks when supported.",
+        "upset": "Show multi-set intersections without collapsing overlap structure into stacked bars.",
+        "hierarchy": "Show nested taxonomy or containment structure with area, radial, or tree layout.",
+        "multivariate": "Show multi-metric profiles across entities without reducing them to a single grouped bar chart.",
+        "spatial-genomic-track": "Show genomic, spatial, or interval structure with position-aware tracks and links.",
+        "temporal-flow": "Show time/stage-dependent flow or dependency structure beyond a simple trend line.",
+        "composite": "Integrate multiple linked views into one coherent report figure where each panel shares a common claim.",
+    }
+    return goals.get(complex_visual_type, goals["composite"])
+
+
+def _complex_visual_instruction_block(complex_visual_type: str) -> str:
+    return f"""Complex visualization requirement:
+- Complex visual type: {complex_visual_type}
+- This must not be satisfied by an ordinary bar chart, line chart, boxplot, scatterplot, violin plot, lollipop plot, or generic grouped comparison.
+- {_complex_visual_goal(complex_visual_type)}
+- If the upstream data do not support this complex structure, state that limitation in warnings and choose the closest honest complex alternative; do not fabricate links, sectors, hierarchy, genomic positions, set memberships, or flow transitions.
+"""
+
+
 def _infer_plot_family(*parts: str) -> Optional[str]:
     text = "\n".join(str(part or "") for part in parts).lower()
+    complex_visual_type = _infer_complex_visual_type(text)
+    if complex_visual_type == "chord":
+        return "circos"
+    if complex_visual_type in {"matrix-link-composite", "sankey", "alluvial", "parallel-sets", "clustered-matrix", "upset", "hierarchy", "multivariate", "spatial-genomic-track", "temporal-flow", "composite"}:
+        return "composite"
+    if complex_visual_type in {"circos", "network", "pathway-network"}:
+        return complex_visual_type
     if "volcano" in text:
         return "volcano"
     if any(token in text for token in ["pca", "principal component", "umap", "tsne", "t-sne", "embedding", "projection"]):
@@ -358,6 +520,8 @@ def _infer_visual_goal(task_text: str, plot_family: Optional[str]) -> Optional[s
         return "Highlight effect magnitude, direction, and uncertainty for the strongest signals."
     if family == "pathway-network":
         return "Connect ranked biological entities or pathways into an interpretable mechanism-oriented view."
+    if family == "composite":
+        return "Create an integrated complex scientific figure that links matrix, relationship, flow, hierarchy, genomic, or multivariate structure to one report claim."
     if family == "composition":
         return "Show relative composition across groups without hiding small but meaningful categories."
     if family == "missingness":
@@ -395,6 +559,18 @@ def _normalize_figure_budget(value: Any, *, default: Optional[int] = None) -> Op
     return max(1, min(3, parsed)) if parsed is not None else None
 
 
+def _is_complex_visual_node(node: Any) -> bool:
+    metadata = node.metadata if isinstance(getattr(node, "metadata", None), dict) else {}
+    context_meta = node.context_meta if isinstance(getattr(node, "context_meta", None), dict) else {}
+    explicit = _normalize_complex_visual_type(
+        metadata.get("complex_visual_type") or context_meta.get("complex_visual_type")
+    )
+    if explicit:
+        return True
+    plot_family = str(getattr(node, "plot_family", "") or metadata.get("plot_family") or "").strip().lower()
+    return plot_family in COMPLEX_VISUAL_PLOT_FAMILIES
+
+
 def _target_visualization_node_count(total_analysis_nodes: int) -> int:
     configured = None
     try:
@@ -423,7 +599,13 @@ def _visualization_companion_instruction(
     plot_family: str,
     visual_goal: str,
     figure_budget: int,
+    complex_visual_type: Optional[str] = None,
 ) -> str:
+    complex_block = (
+        "\n" + _complex_visual_instruction_block(complex_visual_type).strip() + "\n"
+        if complex_visual_type
+        else ""
+    )
     return f"""Create a compact scientific figure pack from the completed upstream analysis task `{source_name}`.
 
 Use upstream structured artifacts and findings first; do not recompute unrelated analyses from raw data unless the needed structured artifact is absent.
@@ -431,6 +613,7 @@ Target visualization role: {role}.
 Preferred plot family: {plot_family}.
 Visual goal: {visual_goal}
 Figure budget: produce 1-{figure_budget} reportable figure(s), using distinct visual designs when more than one figure is useful.
+{complex_block}
 
 Source task instruction:
 {source_instruction}
@@ -439,6 +622,7 @@ Requirements:
 - Save every final figure under `results/` with descriptive filenames.
 - Prefer publication-ready, interpretable figures over exploratory screenshots.
 - Avoid duplicate variants of the same image; each saved figure must answer a different reporting question.
+- {SCIENTIFIC_COLOR_STYLE_CONTRACT}
 - Return concise methods, key results, and artifact paths for downstream report generation.
 """
 
@@ -447,19 +631,38 @@ def create_fallback_tasks_from_readme(repo: PlanRepository, plan_id: int, readme
     tasks = extract_mandatory_tasks_from_readme(readme_content)
     created_ids: list[int] = []
     for idx, task_text in enumerate(tasks, start=1):
+        complex_visual_type = _infer_complex_visual_type(task_text)
+        plot_family = _infer_plot_family(task_text)
+        visual_goal = (
+            _complex_visual_goal(complex_visual_type)
+            if complex_visual_type
+            else _infer_visual_goal(task_text, plot_family)
+        )
+        metadata: Dict[str, Any] = {"task_type": "analysis"}
+        if complex_visual_type:
+            metadata.update(
+                {
+                    "is_visualization": True,
+                    "complex_visual_type": complex_visual_type,
+                    "complex_visual_required": True,
+                    "complex_visual_rationale": _complex_visual_goal(complex_visual_type),
+                    "figure_budget": 3,
+                    "figure_intent": _complex_visual_goal(complex_visual_type),
+                }
+            )
         node = repo.create_task(
             plan_id,
             name=_fallback_task_name(task_text, idx),
             status="pending",
             instruction=task_text,
-            metadata={"task_type": "analysis"},
+            metadata=metadata,
             parent_id=None,
             dependencies=_fallback_dependencies(task_text, created_ids),
             layer_index=max(0, idx - 1),
             expected_output="A grounded analysis result with concrete findings, artifacts, and reproducible evidence.",
             analysis_mode="visualization" if _looks_like_visualization_task(task_text) else "general",
-            plot_family=_infer_plot_family(task_text),
-            visual_goal=_infer_visual_goal(task_text, _infer_plot_family(task_text)),
+            plot_family=plot_family,
+            visual_goal=visual_goal,
             uses_upstream_structured_artifacts=True if _looks_like_visualization_task(task_text) else None,
         )
         created_ids.append(int(node.id))
@@ -571,19 +774,34 @@ def normalize_analysis_contracts(repo: PlanRepository, plan_id: int) -> None:
             or _infer_plot_family(node.name, node.instruction or "")
             or None
         )
+        complex_visual_type = _normalize_complex_visual_type(
+            metadata.get("complex_visual_type")
+            or (node.context_meta or {}).get("complex_visual_type")
+            or _infer_complex_visual_type(node.name, node.instruction or "")
+        )
+        if complex_visual_type and not plot_family:
+            plot_family = _infer_plot_family(complex_visual_type)
+        if complex_visual_type and plot_family not in COMPLEX_VISUAL_PLOT_FAMILIES:
+            plot_family = _infer_plot_family(complex_visual_type) or "composite"
         if plot_family and plot_family not in PLOT_FAMILIES:
             plot_family = _infer_plot_family(node.name, node.instruction or "") or plot_family
         visual_goal = (
             str(getattr(node, "visual_goal", "") or metadata.get("visual_goal") or "").strip()
             or _infer_visual_goal(str(node.instruction or node.name or ""), plot_family)
         )
+        if complex_visual_type and (
+            not visual_goal
+            or "bar chart" in visual_goal.lower()
+            or "group" in visual_goal.lower()
+        ):
+            visual_goal = _complex_visual_goal(complex_visual_type)
         visualization_role = (
             str(metadata.get("visualization_role") or "").strip().lower()
             or _infer_visualization_role(node.name, node.instruction or "")
         )
         figure_budget = _normalize_figure_budget(
             metadata.get("figure_budget"),
-            default=_infer_figure_budget(node.name, node.instruction or "", plot_family=plot_family),
+            default=3 if complex_visual_type else _infer_figure_budget(node.name, node.instruction or "", plot_family=plot_family),
         )
         figure_intent = str(metadata.get("figure_intent") or "").strip()
         if analysis_mode == "visualization" and not figure_intent:
@@ -601,10 +819,17 @@ def normalize_analysis_contracts(repo: PlanRepository, plan_id: int) -> None:
                 metadata["figure_budget"] = figure_budget
             if figure_intent:
                 metadata["figure_intent"] = figure_intent
+            if complex_visual_type:
+                metadata["complex_visual_type"] = complex_visual_type
+                metadata["complex_visual_required"] = True
+                metadata.setdefault("complex_visual_rationale", _complex_visual_goal(complex_visual_type))
         else:
             metadata.pop("visualization_role", None)
             metadata.pop("figure_budget", None)
             metadata.pop("figure_intent", None)
+            metadata.pop("complex_visual_type", None)
+            metadata.pop("complex_visual_required", None)
+            metadata.pop("complex_visual_rationale", None)
         repo.update_task(
             plan_id,
             node.id,
@@ -638,8 +863,8 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
     ]
     target_count = _target_visualization_node_count(len(analysis_nodes))
     missing_count = max(0, target_count - len(visual_nodes))
-    if missing_count <= 0:
-        return []
+    has_complex_visual = any(_is_complex_visual_node(node) for node in visual_nodes)
+    needs_complex_visual = not has_complex_visual
 
     existing_companion_sources = {
         int(value)
@@ -659,6 +884,8 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
     def _candidate_score(node: Any) -> tuple[int, int, int]:
         text = f"{node.name}\n{node.instruction or ''}".lower()
         score = 0
+        if _infer_complex_visual_type(text):
+            score += 80
         if _has_visual_evidence_signal(text):
             score += 30
         if any(token in text for token in ["result", "differential", "association", "performance", "benchmark"]):
@@ -691,18 +918,39 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
             and not bool((node.metadata or {}).get("is_visualization"))
         ]
     candidates = sorted(candidates, key=_candidate_score)
+    complex_candidates = [
+        node
+        for node in candidates
+        if _infer_complex_visual_type(node.name, node.instruction or "")
+    ]
 
     created_ids: list[int] = []
-    for source in candidates[:missing_count]:
+    create_count = missing_count
+    if needs_complex_visual and complex_candidates:
+        create_count = max(1, create_count)
+    selected_candidates = list(candidates)
+    if needs_complex_visual and complex_candidates:
+        selected_candidates = complex_candidates[:1] + [
+            node for node in candidates if node.id != complex_candidates[0].id
+        ]
+    for source in selected_candidates[:create_count]:
         source_text = f"{source.name}\n{source.instruction or ''}"
+        complex_visual_type = _infer_complex_visual_type(source_text)
+        require_complex = bool(needs_complex_visual and complex_visual_type)
         plot_family = _infer_plot_family(source_text) or "comparison"
+        if require_complex and plot_family not in COMPLEX_VISUAL_PLOT_FAMILIES:
+            plot_family = _infer_plot_family(complex_visual_type) or "composite"
         role = _infer_visualization_role(source_text) or "supporting-evidence"
-        visual_goal = _infer_visual_goal(source_text, plot_family) or "Create report-ready visual evidence for the upstream findings."
-        figure_budget = _infer_figure_budget(source_text, plot_family=plot_family) or 2
+        visual_goal = (
+            _complex_visual_goal(complex_visual_type)
+            if require_complex and complex_visual_type
+            else _infer_visual_goal(source_text, plot_family) or "Create report-ready visual evidence for the upstream findings."
+        )
+        figure_budget = 3 if require_complex else (_infer_figure_budget(source_text, plot_family=plot_family) or 2)
         source_layer = max(0, int(getattr(source, "layer_index", 0) or 0))
         created = repo.create_task(
             plan_id,
-            name=f"Visualize {source.name}",
+            name=f"{'Complex Visual Synthesis for' if require_complex else 'Visualize'} {source.name}",
             status="pending",
             instruction=_visualization_companion_instruction(
                 source_name=str(source.name or "").strip(),
@@ -711,6 +959,7 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
                 plot_family=plot_family,
                 visual_goal=visual_goal,
                 figure_budget=figure_budget,
+                complex_visual_type=complex_visual_type if require_complex else None,
             ),
             metadata={
                 "task_type": "analysis",
@@ -721,6 +970,15 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
                 "companion_for_node_id": int(source.id),
                 "companion_source_name": str(source.name or "").strip(),
                 "created_by": "visual_coverage_contract",
+                **(
+                    {
+                        "complex_visual_type": complex_visual_type,
+                        "complex_visual_required": True,
+                        "complex_visual_rationale": _complex_visual_goal(complex_visual_type),
+                    }
+                    if require_complex and complex_visual_type
+                    else {}
+                ),
             },
             parent_id=None,
             dependencies=[int(source.id)],
@@ -734,17 +992,28 @@ def ensure_visual_coverage_tasks(repo: PlanRepository, plan_id: int) -> list[int
             visual_goal=visual_goal,
             uses_upstream_structured_artifacts=True,
         )
+        context_meta = {
+            "visualization_role": role,
+            "figure_budget": figure_budget,
+            "figure_intent": visual_goal,
+            "companion_for_node_id": int(source.id),
+        }
+        if require_complex and complex_visual_type:
+            context_meta.update(
+                {
+                    "complex_visual_type": complex_visual_type,
+                    "complex_visual_required": True,
+                    "complex_visual_rationale": _complex_visual_goal(complex_visual_type),
+                }
+            )
         repo.update_task(
             plan_id,
             created.id,
-            context_meta={
-                "visualization_role": role,
-                "figure_budget": figure_budget,
-                "figure_intent": visual_goal,
-                "companion_for_node_id": int(source.id),
-            },
+            context_meta=context_meta,
         )
         created_ids.append(int(created.id))
+        if require_complex:
+            needs_complex_visual = False
 
     return created_ids
 
@@ -978,6 +1247,11 @@ Source: {readme_path.as_posix()}
    - Prioritize tasks that improve evidence quality for downstream reporting.
    - Plan a balanced visual evidence portfolio: usually 2-4 visualization tasks, each producing 1-3 non-duplicate report-ready figures when supported by the data.
    - Prefer diverse visual roles (data overview, primary result, ranking/comparison, quality/uncertainty) over repeated variants of the same chart type.
+   - When the data support it, plan at least one genuinely complex visualization task using `complex_visual_required=true` and a specific `complex_visual_type`.
+   - Complex visualizations include matrix-link-composite, circos/chord, network/pathway-network, sankey/alluvial/parallel-sets, clustered-matrix, UpSet/set-overlap, hierarchy, multivariate, spatial/genomic-track, and temporal-flow.
+   - Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violins, lollipop charts, and simple small multiples do not count as complex visualizations by themselves.
+   - Do not invent links, sectors, hierarchy, genomic positions, set memberships, or flow transitions just to force a complex figure.
+   - Figure style: {SCIENTIFIC_COLOR_STYLE_CONTRACT}
 
 4. **Task decomposition boundary (important)**:
    - Focus decomposition on analysis, computation, and visualization tasks.

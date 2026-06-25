@@ -74,7 +74,13 @@ class PlanNodeExecutionService:
         if not force_task_type and node.metadata and isinstance(node.metadata, dict):
             force_task_type = node.metadata.get('task_type')
 
-        node_metadata = node.metadata if isinstance(node.metadata, dict) else {}
+        persisted_metadata = node.metadata if isinstance(node.metadata, dict) else {}
+        context_metadata = (
+            getattr(node, 'context_meta', None)
+            if isinstance(getattr(node, 'context_meta', None), dict)
+            else {}
+        )
+        node_metadata = {**context_metadata, **persisted_metadata}
         analysis_mode = str(
             getattr(node, 'analysis_mode', None)
             or node_metadata.get('analysis_mode')
@@ -94,6 +100,15 @@ class PlanNodeExecutionService:
         ).strip() or None
         visualization_role = str(node_metadata.get('visualization_role') or '').strip().lower() or None
         figure_intent = str(node_metadata.get('figure_intent') or '').strip() or None
+        complex_visual_type = str(node_metadata.get('complex_visual_type') or '').strip().lower() or None
+        complex_visual_rationale = str(node_metadata.get('complex_visual_rationale') or '').strip() or None
+        raw_complex_required = node_metadata.get('complex_visual_required')
+        if raw_complex_required is None:
+            complex_visual_required = None
+        elif isinstance(raw_complex_required, str):
+            complex_visual_required = raw_complex_required.strip().lower() in {'1', 'true', 'yes', 'on'}
+        else:
+            complex_visual_required = bool(raw_complex_required)
         figure_budget = None
         raw_figure_budget = node_metadata.get('figure_budget')
         try:
@@ -116,6 +131,9 @@ class PlanNodeExecutionService:
             'visualization_role': visualization_role,
             'figure_budget': figure_budget,
             'figure_intent': figure_intent,
+            'complex_visual_type': complex_visual_type,
+            'complex_visual_required': complex_visual_required,
+            'complex_visual_rationale': complex_visual_rationale,
             'uses_upstream_structured_artifacts': uses_structured,
         }
         try:
@@ -140,6 +158,9 @@ class PlanNodeExecutionService:
         execution_profile['visualization_role'] = visualization_role if analysis_mode == 'visualization' else None
         execution_profile['figure_budget'] = figure_budget if analysis_mode == 'visualization' else None
         execution_profile['figure_intent'] = figure_intent if analysis_mode == 'visualization' else None
+        execution_profile['complex_visual_type'] = complex_visual_type if analysis_mode == 'visualization' else None
+        execution_profile['complex_visual_required'] = complex_visual_required if analysis_mode == 'visualization' else None
+        execution_profile['complex_visual_rationale'] = complex_visual_rationale if analysis_mode == 'visualization' else None
         execution_profile['uses_upstream_structured_artifacts'] = uses_structured
         task_type_for_binding = str(execution_profile.get('task_type') or force_task_type or '').strip().lower()
         if task_type_for_binding == 'report':

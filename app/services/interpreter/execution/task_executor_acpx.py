@@ -130,7 +130,6 @@ class TaskExecutorACPXMixin:
             resolved = CrewAIConfigMixin._resolve_skill_paths(
                 [
                     "skills/visualization-skills",
-                    "skills/visualization-skills/nature-figure-style",
                 ]
             )
         except Exception:
@@ -1120,12 +1119,48 @@ class TaskExecutorACPXMixin:
         payload.visual_goal = str(payload.visual_goal or "").strip()
         payload.visualization_role = str(payload.visualization_role or "").strip().lower()
         payload.figure_budget = self._normalize_figure_budget(payload.figure_budget, default=1)
+        payload.complex_visual_type = self._normalize_complex_visual_type(payload.complex_visual_type)
+        if isinstance(payload.complex_visual_required, str):
+            payload.complex_visual_required = payload.complex_visual_required.strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        elif payload.complex_visual_required is None:
+            payload.complex_visual_required = bool(payload.complex_visual_type)
+        else:
+            payload.complex_visual_required = bool(payload.complex_visual_required)
+        payload.complex_visual_rationale = str(payload.complex_visual_rationale or "").strip()
+        if payload.complex_visual_type and payload.plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+            payload.plot_family = self._plot_family_for_complex_visual_type(payload.complex_visual_type) or "composite"
         for figure_plan in list(payload.figure_plans or []):
             figure_plan.plot_family = str(figure_plan.plot_family or payload.plot_family or "").strip().lower()
             figure_plan.visualization_role = str(
                 figure_plan.visualization_role or payload.visualization_role or ""
             ).strip().lower()
             figure_plan.visual_goal = str(figure_plan.visual_goal or "").strip()
+            figure_plan.complex_visual_type = self._normalize_complex_visual_type(
+                figure_plan.complex_visual_type or payload.complex_visual_type
+            )
+            if isinstance(figure_plan.complex_visual_required, str):
+                figure_plan.complex_visual_required = figure_plan.complex_visual_required.strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+            elif figure_plan.complex_visual_required is None:
+                figure_plan.complex_visual_required = bool(figure_plan.complex_visual_type)
+            else:
+                figure_plan.complex_visual_required = bool(figure_plan.complex_visual_required)
+            figure_plan.complex_visual_rationale = str(
+                figure_plan.complex_visual_rationale or payload.complex_visual_rationale or ""
+            ).strip()
+            if figure_plan.complex_visual_type and figure_plan.plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+                figure_plan.plot_family = self._plot_family_for_complex_visual_type(
+                    figure_plan.complex_visual_type
+                ) or "composite"
             figure_plan.artifact_name = self._normalize_path_text(str(figure_plan.artifact_name or ""))
             figure_plan.implementation_notes = self._uniq_str_list(list(figure_plan.implementation_notes or []))
             figure_plan.artifact_requirements = self._uniq_str_list(list(figure_plan.artifact_requirements or []))
@@ -1622,6 +1657,11 @@ class TaskExecutorACPXMixin:
         visualization_role = str(analysis_contract.get("visualization_role") or "").strip().lower()
         figure_budget = self._normalize_figure_budget(analysis_contract.get("figure_budget"), default=1)
         figure_intent = str(analysis_contract.get("figure_intent") or "").strip()
+        complex_visual_type = self._normalize_complex_visual_type(analysis_contract.get("complex_visual_type"))
+        complex_visual_required = analysis_contract.get("complex_visual_required")
+        if complex_visual_required is None:
+            complex_visual_required = bool(complex_visual_type)
+        complex_visual_rationale = str(analysis_contract.get("complex_visual_rationale") or "").strip()
         reference_context = self._prepare_figure_reference_context(
             task_title=task_title,
             task_description=task_description,
@@ -1646,8 +1686,21 @@ class TaskExecutorACPXMixin:
             "Use the previous planner task output as the authoritative figure-pack brief. "
             "If the planner includes `figure_plans`, implement as many distinct reportable figures as the data support "
             f"within the 1-{figure_budget} figure budget. A partial pack is successful when at least one verified, "
-            "non-duplicate figure is saved and missing auxiliaries are listed in warnings."
+            "non-duplicate figure is saved and missing auxiliaries are listed in warnings.\n"
+            f"Figure style contract: {self._scientific_color_style_contract()}"
         )
+        complex_contract_block = self._complex_visual_contract_block(
+            complex_visual_type=complex_visual_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_contract_block:
+            base_executor_prompt = (
+                f"{base_executor_prompt}\n\n"
+                f"{complex_contract_block}\n"
+                "When this contract is active, keep the existing analysis/code foundation and modify only "
+                "the needed plotting logic to emit the requested structural complex figure."
+            )
 
         for attempt in range(1, max_attempts + 1):
             current_stage = "planner"
@@ -1661,6 +1714,9 @@ class TaskExecutorACPXMixin:
                 visualization_role=visualization_role or "",
                 figure_budget=figure_budget,
                 figure_intent=figure_intent or "",
+                complex_visual_type=complex_visual_type,
+                complex_visual_required=complex_visual_required,
+                complex_visual_rationale=complex_visual_rationale,
                 reference_context=reference_context,
                 critique_feedback=critique_feedback,
             )
@@ -1670,6 +1726,9 @@ class TaskExecutorACPXMixin:
                 visual_goal=visual_goal or "",
                 visualization_role=visualization_role or "",
                 figure_budget=figure_budget,
+                complex_visual_type=complex_visual_type,
+                complex_visual_required=complex_visual_required,
+                complex_visual_rationale=complex_visual_rationale,
                 reference_context=reference_context,
                 deterministic_feedback=critique_feedback,
             )
@@ -1732,11 +1791,14 @@ class TaskExecutorACPXMixin:
 
                 deterministic_critic_summary: Dict[str, Any] = {}
                 if persisted_artifacts:
+                    critic_task_description = task_description
+                    if complex_contract_block:
+                        critic_task_description = f"{task_description}\n\n{complex_contract_block}"
                     try:
                         deterministic_critic_summary = self._get_figure_critic().critique(
                             plot_family=plot_family or "comparison",
                             task_title=task_title,
-                            task_description=task_description,
+                            task_description=critic_task_description,
                             artifacts=persisted_artifacts,
                             structured_results_summary="\n".join(key_results) or methods or summary,
                             reference_summary=reference_context.get("reference_summary"),
@@ -1985,6 +2047,9 @@ class TaskExecutorACPXMixin:
                             "visualization_role": visualization_role or None,
                             "figure_budget": figure_budget,
                             "figure_intent": figure_intent or None,
+                            "complex_visual_type": complex_visual_type or None,
+                            "complex_visual_required": bool(complex_visual_required),
+                            "complex_visual_rationale": complex_visual_rationale or None,
                             "planner_payload": planner_payload,
                             "figure_plans": list(planner_payload.get("figure_plans") or []),
                             "critic_payload": critic_payload,
@@ -2185,6 +2250,9 @@ class TaskExecutorACPXMixin:
             "visualization_role": visualization_role or None,
             "figure_budget": figure_budget,
             "figure_intent": figure_intent or None,
+            "complex_visual_type": complex_visual_type or None,
+            "complex_visual_required": bool(complex_visual_required),
+            "complex_visual_rationale": complex_visual_rationale or None,
             "workspace_dir": self._code_workspace_directory(),
             "output_dir": str(Path(self.output_dir).resolve()),
             "retry_history": list(retry_history),
@@ -2336,6 +2404,24 @@ class TaskExecutorACPXMixin:
         contract_plot_family = str(
             analysis_contract.get("plot_family") or profile.get("plot_family") or ""
         ).strip().lower()
+        complex_visual_type = self._normalize_complex_visual_type(
+            analysis_contract.get("complex_visual_type") or profile.get("complex_visual_type")
+        )
+        complex_visual_required = analysis_contract.get(
+            "complex_visual_required",
+            profile.get("complex_visual_required"),
+        )
+        if complex_visual_required is None:
+            complex_visual_required = bool(complex_visual_type)
+        elif isinstance(complex_visual_required, str):
+            complex_visual_required = complex_visual_required.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            complex_visual_required = bool(complex_visual_required)
+        complex_visual_rationale = str(
+            analysis_contract.get("complex_visual_rationale")
+            or profile.get("complex_visual_rationale")
+            or ""
+        ).strip()
         plot_family = (
             contract_plot_family
             or self._infer_plot_family(
@@ -2346,6 +2432,10 @@ class TaskExecutorACPXMixin:
             if plotting_requested
             else ""
         )
+        if plotting_requested and complex_visual_type:
+            complex_family = self._plot_family_for_complex_visual_type(complex_visual_type)
+            if complex_family and plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+                plot_family = complex_family
         reference_context = self._prepare_figure_reference_context(
             task_title=task_title,
             task_description=task_description,
@@ -2364,6 +2454,22 @@ class TaskExecutorACPXMixin:
             figure_reference_block=str(reference_context.get("reference_prompt_block") or ""),
             figure_planner_spec=str(reference_context.get("figure_planner_spec") or ""),
         )
+        if plotting_requested:
+            base_prompt = (
+                f"{base_prompt}\n\n"
+                f"## Figure Style Contract\n{self._scientific_color_style_contract()}"
+            )
+            complex_contract_block = self._complex_visual_contract_block(
+                complex_visual_type=complex_visual_type,
+                complex_visual_required=complex_visual_required,
+                complex_visual_rationale=complex_visual_rationale,
+            )
+            if complex_contract_block:
+                base_prompt = (
+                    f"{base_prompt}\n\n{complex_contract_block}\n"
+                    "Keep the existing analysis/code foundation and modify only the needed plotting logic. "
+                    "Do not satisfy this with a generic grouped comparison chart."
+                )
 
         for attempt in range(1, max_attempts + 1):
             prompt = base_prompt
@@ -2533,11 +2639,20 @@ class TaskExecutorACPXMixin:
                     is_visualization
                     or any(self._is_figure_like_path(path) for path in persisted_artifacts)
                 ):
+                    critic_task_description = task_description
+                    if plotting_requested:
+                        complex_contract_block_for_critic = self._complex_visual_contract_block(
+                            complex_visual_type=complex_visual_type,
+                            complex_visual_required=complex_visual_required,
+                            complex_visual_rationale=complex_visual_rationale,
+                        )
+                        if complex_contract_block_for_critic:
+                            critic_task_description = f"{task_description}\n\n{complex_contract_block_for_critic}"
                     try:
                         figure_critic_summary = self._get_figure_critic().critique(
                             plot_family=plot_family,
                             task_title=task_title,
-                            task_description=task_description,
+                            task_description=critic_task_description,
                             artifacts=persisted_artifacts,
                             structured_results_summary="\n".join(key_results) or methods or summary,
                             reference_summary=reference_context.get("reference_summary"),
@@ -2655,6 +2770,9 @@ class TaskExecutorACPXMixin:
                         "structured_reuse_paths": list(reuse_plan.upstream_structured_paths[:12]),
                         "plot_prompt_requested": bool(plotting_requested),
                         "plot_family": plot_family or None,
+                        "complex_visual_type": complex_visual_type or None,
+                        "complex_visual_required": bool(complex_visual_required),
+                        "complex_visual_rationale": complex_visual_rationale or None,
                         "reference_ids": list(reference_context.get("reference_ids") or []),
                         "reference_summary": list(reference_context.get("reference_summary") or []),
                         "figure_critic_summary": figure_critic_summary or None,

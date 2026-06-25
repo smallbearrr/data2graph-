@@ -26,19 +26,187 @@ logger = logging.getLogger(__name__)
 class TaskExecutorCoreMixin:
     """Shared TaskExecutor helpers for CrewAI-oriented code execution and retrieval."""
 
+    _SCIENTIFIC_COLOR_STYLE_CONTRACT = (
+        "Use a low-saturation cool-toned scientific color style, with only one restrained "
+        "warm accent color for highlighting key results. Avoid rainbow palettes, neon colors, "
+        "highly saturated colors, and decorative color schemes."
+    )
+
+    _COMPLEX_VISUAL_TYPES = {
+        "matrix-link-composite",
+        "circos",
+        "chord",
+        "network",
+        "pathway-network",
+        "sankey",
+        "alluvial",
+        "parallel-sets",
+        "clustered-matrix",
+        "upset",
+        "hierarchy",
+        "multivariate",
+        "spatial-genomic-track",
+        "temporal-flow",
+        "composite",
+    }
+
+    _COMPLEX_VISUAL_PLOT_FAMILIES = {
+        "composite",
+        "circos",
+        "network",
+        "pathway-network",
+    }
+
+    @classmethod
+    def _scientific_color_style_contract(cls) -> str:
+        return cls._SCIENTIFIC_COLOR_STYLE_CONTRACT
+
+    @classmethod
+    def _normalize_complex_visual_type(cls, value: Any) -> Optional[str]:
+        normalized = str(value or "").strip().lower().replace("_", "-")
+        aliases = {
+            "matrix-link": "matrix-link-composite",
+            "matrix-network": "matrix-link-composite",
+            "correlation-network": "matrix-link-composite",
+            "mantel": "matrix-link-composite",
+            "chord-diagram": "chord",
+            "sankey-diagram": "sankey",
+            "alluvial-diagram": "alluvial",
+            "parallel-categories": "parallel-sets",
+            "clustermap": "clustered-matrix",
+            "clustered-heatmap": "clustered-matrix",
+            "set-overlap": "upset",
+            "upset-plot": "upset",
+            "tree": "hierarchy",
+            "sunburst": "hierarchy",
+            "treemap": "hierarchy",
+            "circle-packing": "hierarchy",
+            "parallel-coordinates": "multivariate",
+            "radar": "multivariate",
+            "spider": "multivariate",
+            "bubble-matrix": "multivariate",
+            "genomic-track": "spatial-genomic-track",
+            "genome-track": "spatial-genomic-track",
+            "streamgraph": "temporal-flow",
+            "river": "temporal-flow",
+        }
+        normalized = aliases.get(normalized, normalized)
+        return normalized if normalized in cls._COMPLEX_VISUAL_TYPES else None
+
     @staticmethod
-    def _nature_figure_style_contract() -> str:
-        return """## Nature Figure Style Contract
-- Use this style contract for every scientific visualization in this project unless the task explicitly requires a different journal or domain palette.
-- Python plotting scripts must define and use one of these palette constants:
-  - `PALETTE`: `blue_main=#0F4D92`, `blue_secondary=#3775BA`, `green_1=#DDF3DE`, `green_2=#AADCA9`, `green_3=#8BCF8B`, `red_1=#F6CFCB`, `red_2=#E9A6A1`, `red_strong=#B64342`, `neutral_light=#CFCECE`, `neutral_mid=#767676`, `neutral_dark=#4D4D4D`, `neutral_black=#272727`, `gold=#FFD700`, `teal=#42949E`, `violet=#9A4D8E`, `magenta=#EA84DD`.
-  - `PALETTE_NMI_PASTEL`: `baseline_dark=#484878`, `baseline_mid=#7884B4`, `baseline_soft=#B4C0E4`, `ours_tiny=#E4E4F0`, `ours_base=#E4CCD8`, `ours_large=#F0C0CC`, `bg_lilac=#E0E0F0`, `bg_aqua=#E0F0F0`, `bg_peach=#F0E0D0`, `neutral_light=#D8D8D8`, `neutral_mid=#A8A8A8`, `neutral_dark=#606060`, `delta_up=#2E9E44`, `delta_down=#E53935`.
-- Default to `PALETTE_NMI_PASTEL` for dense multi-panel or method-family figures. Use semantic `PALETTE` for simpler single-chart figures.
-- Keep one method/group in the same hue family across every panel and figure in the pack. Do not recolor the same entity just to increase local contrast.
-- Map proposed/main method to the blue or ours family, baselines/comparators to neutral or baseline families, and reserve green/red for improvement, degradation, or signed directional cues.
-- Avoid rainbow palettes, arbitrary saturated colors, and red/green as the only distinction between categories.
-- Keep plot backgrounds white, except microscopy/volume/image plates where only the image plate region may be black.
-- Prefer direct labels over legends when labels can be placed without overlap. Use restrained typography, readable axes, and export-ready spacing."""
+    def _text_has_any(text: str, tokens: tuple[str, ...]) -> bool:
+        return any(token in text for token in tokens)
+
+    @classmethod
+    def _infer_complex_visual_type(cls, *parts: str) -> Optional[str]:
+        text = "\n".join(str(part or "") for part in parts).lower()
+        if not text.strip():
+            return None
+        if cls._text_has_any(text, ("mantel", "matrix-link", "matrix link", "correlation network")):
+            return "matrix-link-composite"
+        if cls._text_has_any(
+            text,
+            ("correlation matrix", "distance matrix", "pairwise matrix", "association matrix"),
+        ) and cls._text_has_any(text, ("arc", "arcs", "link", "links", "edge", "edges", "network", "relationship")):
+            return "matrix-link-composite"
+        if cls._text_has_any(text, ("circos", "circular genome", "circular genomic", "ribbon plot")):
+            return "circos"
+        if cls._text_has_any(text, ("chord diagram", "chord plot")):
+            return "chord"
+        if cls._text_has_any(text, ("sankey", "alluvial", "parallel sets", "parallel categories", "flow diagram")):
+            if "parallel" in text:
+                return "parallel-sets"
+            if "alluvial" in text:
+                return "alluvial"
+            return "sankey"
+        if cls._text_has_any(text, ("source", "target")) and (
+            cls._text_has_any(text, ("flow", "transition", "stage", "stages"))
+            or (
+                cls._text_has_any(text, ("value", "weight"))
+                and cls._text_has_any(text, ("sankey", "alluvial", "flow"))
+            )
+        ):
+            return "sankey"
+        if cls._text_has_any(text, ("edge list", "edges", "node", "nodes", "network", "graph topology", "interaction")):
+            return "pathway-network" if cls._text_has_any(text, ("pathway", "gene", "protein")) else "network"
+        if cls._text_has_any(text, ("clustermap", "clustered heatmap", "dendrogram", "annotation track", "sample x feature", "sample-by-feature")):
+            return "clustered-matrix"
+        if cls._text_has_any(text, ("upset", "set overlap", "set intersection", "multiple sets", "set membership")):
+            return "upset"
+        if cls._text_has_any(text, ("parent-child", "parent child", "taxonomy", "hierarchy", "hierarchical", "sunburst", "treemap", "circle packing")):
+            return "hierarchy"
+        if cls._text_has_any(text, ("parallel coordinates", "radar", "spider", "bubble matrix", "multivariate")):
+            return "multivariate"
+        if cls._text_has_any(text, ("chromosome", "genomic interval", "genome track", "genomic track", "sv link", "structural variant")):
+            return "spatial-genomic-track"
+        if cls._text_has_any(text, ("streamgraph", "river plot", "temporal flow", "timeline with dependencies", "gantt")):
+            return "temporal-flow"
+        if cls._text_has_any(text, ("cluster membership", "membership heatmap")) and cls._text_has_any(text, ("matrix", "heatmap", "network")):
+            return "clustered-matrix"
+        if cls._text_has_any(text, ("multi-panel", "multipanel", "integrated figure", "composite figure")) and cls._text_has_any(
+            text,
+            ("matrix", "network", "flow", "hierarchy", "genomic", "set", "multivariate"),
+        ):
+            return "composite"
+        return None
+
+    @classmethod
+    def _complex_visual_goal(cls, complex_visual_type: str) -> str:
+        goals = {
+            "matrix-link-composite": "Combine a matrix-like association view with explicit relationship arcs or links so pairwise structure and highlighted associations can be read together.",
+            "circos": "Show ordered sectors with sparse explicit links or tracks without inventing unsupported circular relationships.",
+            "chord": "Show weighted pairwise flows or relationships between sectors with readable ribbons or arcs.",
+            "network": "Expose explicit entity relationships using node-link structure rather than reducing the result to isolated bars.",
+            "pathway-network": "Connect biological entities or pathways into a readable mechanism-oriented relationship view.",
+            "sankey": "Show source-target-value flow across stages or categories with widths mapped to observed quantities.",
+            "alluvial": "Show category transitions across stages while preserving group continuity.",
+            "parallel-sets": "Show multi-dimensional categorical flow or overlap across ordered categorical dimensions.",
+            "clustered-matrix": "Show high-dimensional matrix structure with clustering or annotation tracks when supported.",
+            "upset": "Show multi-set intersections without collapsing overlap structure into stacked bars.",
+            "hierarchy": "Show nested taxonomy or containment structure with area, radial, or tree layout.",
+            "multivariate": "Show multi-metric profiles across entities without reducing them to a single grouped bar chart.",
+            "spatial-genomic-track": "Show genomic, spatial, or interval structure with position-aware tracks and links.",
+            "temporal-flow": "Show time/stage-dependent flow or dependency structure beyond a simple trend line.",
+            "composite": "Integrate multiple linked views into one coherent report figure where each panel shares a common claim.",
+        }
+        return goals.get(str(complex_visual_type or "").strip().lower(), goals["composite"])
+
+    @classmethod
+    def _plot_family_for_complex_visual_type(cls, complex_visual_type: Optional[str]) -> Optional[str]:
+        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
+        if normalized_type == "chord":
+            return "circos"
+        if normalized_type in {"circos", "network", "pathway-network"}:
+            return normalized_type
+        if normalized_type:
+            return "composite"
+        return None
+
+    @classmethod
+    def _complex_visual_contract_block(
+        cls,
+        *,
+        complex_visual_type: Optional[str],
+        complex_visual_required: Optional[bool],
+        complex_visual_rationale: str = "",
+    ) -> str:
+        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
+        if not normalized_type and not complex_visual_required:
+            return ""
+        normalized_type = normalized_type or "composite"
+        required_text = "yes" if complex_visual_required is not False else "recommended when supported"
+        rationale = str(complex_visual_rationale or "").strip() or cls._complex_visual_goal(normalized_type)
+        return "\n".join(
+            [
+                "## Complex Visualization Contract",
+                f"- Complex visual required: {required_text}",
+                f"- Complex visual type: {normalized_type}",
+                f"- Data-grounded rationale: {rationale}",
+                "- The requirement is structural: it must use relation, matrix-link, flow, hierarchy, genomic/spatial, set-overlap, clustered-matrix, or multivariate structure.",
+                "- Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not count as complex visualizations by themselves.",
+                "- Do not invent links, sectors, hierarchy, genomic positions, set memberships, or flow transitions. If the upstream data do not support the requested structure, state that limitation and choose the closest honest complex alternative.",
+            ]
+        )
 
     @staticmethod
     def _normalize_local_path_text(value: str) -> str:
@@ -1948,6 +2116,11 @@ Rules:
         subtask_results: str = "",
     ) -> str:
         text = f"{task_title}\n{task_description}\n{subtask_results}".lower()
+        complex_family = TaskExecutorCoreMixin._plot_family_for_complex_visual_type(
+            TaskExecutorCoreMixin._infer_complex_visual_type(text)
+        )
+        if complex_family:
+            return complex_family
         if "volcano" in text:
             return "volcano"
         if any(token in text for token in ["pca", "principal component", "umap", "tsne", "t-sne", "embedding", "projection"]):
@@ -2004,6 +2177,8 @@ Rules:
             return "Highlight effect magnitude, direction, and uncertainty for the strongest signals."
         if plot_family == "pathway-network":
             return "Connect ranked biological entities or pathways into an interpretable mechanism-oriented view."
+        if plot_family == "composite":
+            return "Create an integrated complex scientific figure that links matrix, relationship, flow, hierarchy, genomic, or multivariate structure to one report claim."
         if plot_family == "composition":
             return "Show relative composition across groups without hiding small but meaningful categories."
         if plot_family == "missingness":
@@ -2084,6 +2259,7 @@ Rules:
             "effect-size",
             "pathway-network",
             "circos",
+            "composite",
             "ranked-comparison",
             "missingness",
             "quality-control",
@@ -2136,6 +2312,7 @@ Rules:
             "quality-control": "Use diagnostic plots that expose anomalies, filtering effects, and sample-level quality variation.",
             "network": "Use readable node-link diagrams only for small explicit relationship sets; otherwise summarize relationships as a matrix.",
             "circos": "Use a circos/chord layout only for ordered sectors with explicit links; keep tracks sparse, sector labels readable, and link opacity restrained.",
+            "composite": "Use an integrated complex layout only when the data support matrix-link, flow, hierarchy, clustered-matrix, set-overlap, genomic-track, or multivariate structure; ordinary grouped bars/lines/boxplots/scatters do not satisfy a composite requirement.",
             "distribution": "Prefer box/violin/histogram views that expose spread and outliers; do not collapse everything to a single mean bar.",
             "heatmap": "Prefer square cells, a perceptually uniform colormap, and in-cell annotations when the matrix is small enough to remain legible.",
         }
@@ -2148,13 +2325,13 @@ Rules:
             "- Treat this as a publication-style figure pack, not a quick exploratory sketch.",
             "- In this project, prefer concise, bioinformatics-oriented visuals that foreground quantitative evidence and biological interpretation.",
             "- If multiple reportable views are useful, produce a small non-duplicate figure pack rather than repeated variants of the same chart.",
-            "- Apply the Nature Figure Style Contract below as a hard visual design requirement.",
+            "- Use deliberate, readable visual encodings that fit the data and preserve group/method meaning across panels.",
+            "- Use a low-saturation cool-toned scientific color style, with only one restrained warm accent color for highlighting key results. Avoid rainbow palettes, neon colors, highly saturated colors, and decorative color schemes.",
         ]
         if reuse_plan.mode == "reuse" and reuse_plan.upstream_structured_paths:
             lines.append("- Design the figure around the already-computed structured metrics instead of rebuilding the analysis from scratch.")
         if plot_family == "ranked-comparison":
             lines.append("- For pathway, gene-set, or feature rankings, sort clearly by the reported metric and keep long labels readable.")
-        lines.append(self._nature_figure_style_contract())
         return "\n".join(lines)
 
     def _get_figure_reference_retriever(self) -> FigureReferenceRetriever:

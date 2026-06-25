@@ -127,11 +127,14 @@ class DecompositionPromptBuilder:
                 '      "expected_output": "<what success should produce>",',
                 '      "task_type": "analysis (default)",',
                 '      "analysis_mode": "general|visualization",',
-                '      "plot_family": "<optional scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos>",',
+                '      "plot_family": "<optional scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos|composite>",',
                 '      "visual_goal": "<optional visualization goal>",',
                 '      "visualization_role": "<optional data-overview|core-result|quality-control|ranking|uncertainty|mechanism|supporting-evidence>",',
                 '      "figure_budget": <optional integer 1-3>,',
                 '      "figure_intent": "<optional concise reason this figure pack belongs in the final report>",',
+                '      "complex_visual_type": "<optional matrix-link-composite|circos|chord|network|pathway-network|sankey|alluvial|parallel-sets|clustered-matrix|upset|hierarchy|multivariate|spatial-genomic-track|temporal-flow|composite>",',
+                '      "complex_visual_required": <optional true|false>,',
+                '      "complex_visual_rationale": "<optional concise data-grounded reason>",',
                 '      "uses_upstream_structured_artifacts": <true|false|null>,',
                 '      "dependencies": [<int>],',
                 '      "leaf": <true|false>,',
@@ -165,6 +168,13 @@ class DecompositionPromptBuilder:
                 "- Prefer diverse figure roles over many variants of the same chart: data overview, primary result, ranking/comparison, and quality/uncertainty are usually better than repeated bar plots.",
                 "- A visualization task may depend on an upstream computation task and should usually set `uses_upstream_structured_artifacts=true`.",
                 "- If README.md mandates specific figures, preserve those exactly, then add only clearly useful companion visuals.",
+                "- When the data support it, include at least one genuinely complex visualization task and set `complex_visual_required=true` with `complex_visual_type`.",
+                "- Complex visualizations include: matrix-link-composite (matrix/correlation heatmap plus arcs or links), circos/chord, network/pathway-network, sankey/alluvial/parallel-sets, clustered-matrix with dendrogram or annotation tracks, UpSet/set-overlap, hierarchy (treemap/sunburst/circle packing/tree), multivariate (parallel coordinates/radar/bubble matrix), spatial/genomic-track, and temporal-flow/stream/timeline-with-dependencies.",
+                "- Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violins, lollipop charts, and simple small multiples do not count as complex visualizations by themselves.",
+                "- Never invent network edges, genomic sectors, hierarchy, set memberships, or flow transitions just to satisfy the complex-visual requirement; if unsupported, use ordinary visualization tasks and explain the limitation.",
+                "\n=== GLOBAL FIGURE STYLE CONTRACT ===",
+                "- Use a low-saturation cool-toned scientific color style, with only one restrained warm accent color for highlighting key results.",
+                "- Avoid rainbow palettes, neon colors, highly saturated colors, and decorative color schemes.",
                 "",
                 "Example:",
                 '  "task_type": "analysis"',
@@ -748,6 +758,12 @@ class PlanDecomposer:
             metadata["figure_budget"] = int(child.figure_budget)
         if child.figure_intent:
             metadata["figure_intent"] = child.figure_intent
+        if child.complex_visual_type:
+            metadata["complex_visual_type"] = child.complex_visual_type
+        if child.complex_visual_required is not None:
+            metadata["complex_visual_required"] = bool(child.complex_visual_required)
+        if child.complex_visual_rationale:
+            metadata["complex_visual_rationale"] = child.complex_visual_rationale
         if str(child.analysis_mode or "").strip().lower() == "visualization":
             metadata["is_visualization"] = True
         node = self._repo.create_task(
@@ -771,6 +787,12 @@ class PlanDecomposer:
             context_meta.setdefault("figure_budget", int(child.figure_budget))
         if child.figure_intent:
             context_meta.setdefault("figure_intent", child.figure_intent)
+        if child.complex_visual_type:
+            context_meta.setdefault("complex_visual_type", child.complex_visual_type)
+        if child.complex_visual_required is not None:
+            context_meta.setdefault("complex_visual_required", bool(child.complex_visual_required))
+        if child.complex_visual_rationale:
+            context_meta.setdefault("complex_visual_rationale", child.complex_visual_rationale)
         has_context = any(
             [
                 child.context_combined,

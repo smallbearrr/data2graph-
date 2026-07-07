@@ -23,6 +23,113 @@ from .text_extractors import (
 logger = logging.getLogger(__name__)
 
 
+GENERIC_ANCHOR_STOPWORDS = {
+    "about",
+    "actual",
+    "agent",
+    "analysis",
+    "analyses",
+    "artifact",
+    "artifacts",
+    "available",
+    "completed",
+    "comprehensive",
+    "computed",
+    "concrete",
+    "dataset",
+    "datasets",
+    "english",
+    "experimental",
+    "figure",
+    "figures",
+    "findings",
+    "generated",
+    "grounded",
+    "identifier",
+    "include",
+    "including",
+    "invent",
+    "keep",
+    "method",
+    "methods",
+    "metric",
+    "metrics",
+    "output",
+    "outputs",
+    "paper",
+    "papers",
+    "quantitative",
+    "ranked",
+    "readme",
+    "reference",
+    "references",
+    "report",
+    "reporting",
+    "requirement",
+    "requirements",
+    "required",
+    "result",
+    "results",
+    "section",
+    "sections",
+    "summary",
+    "table",
+    "tables",
+    "task",
+    "tasks",
+    "top",
+    "upstream",
+    "values",
+    "visualization",
+    "visualizations",
+    "word",
+    "words",
+    "write",
+}
+
+BIO_ANCHOR_MARKERS = {
+    "amino",
+    "bioinformatic",
+    "blast",
+    "blastp",
+    "binding",
+    "cancer",
+    "cell",
+    "clinvar",
+    "dna",
+    "enrichment",
+    "expression",
+    "gene",
+    "genetic",
+    "genome",
+    "genomic",
+    "gwas",
+    "motif",
+    "mutation",
+    "pathway",
+    "phenotype",
+    "protein",
+    "rbp",
+    "rna",
+    "sequence",
+    "single cell",
+    "single-cell",
+    "transcript",
+    "variant",
+}
+
+
+def _anchor_key(value: Any) -> str:
+    return re.sub(r"[_/\\-]+", " ", str(value or "").casefold()).strip()
+
+
+def _looks_like_bio_anchor(value: Any) -> bool:
+    key = _anchor_key(value)
+    if not key:
+        return False
+    return any(marker in key for marker in BIO_ANCHOR_MARKERS)
+
+
 def build_query_context(
     *,
     task_title: str,
@@ -32,20 +139,39 @@ def build_query_context(
     generated_files: List[str],
 ) -> Dict[str, Any]:
     """Build structured query context from task, evidence, and generated files."""
-    generated_file_stems = "\n".join(Path(str(path)).stem for path in (generated_files or []))
+    generated_file_stems = "\n".join(
+        re.sub(r"[_/\\-]+", " ", Path(str(path)).stem)
+        for path in (generated_files or [])
+    )
+    evidence_text = "\n".join(
+        " ".join(
+            str(card.get(key) or "")
+            for key in ("title", "claim", "summary", "supports")
+        )
+        for card in evidence_cards[:12]
+        if isinstance(card, dict)
+    )
     method_entities = extract_method_entities(
         task_title,
         task_description,
         readme_summary,
         generated_file_stems,
+        evidence_text,
     )
     method_aliases = extract_method_aliases(
         task_title,
         task_description,
         readme_summary,
         generated_file_stems,
+        evidence_text,
     )
-    phrase_terms = extract_domain_phrases(task_title, task_description, readme_summary)
+    phrase_terms = extract_domain_phrases(
+        task_title,
+        task_description,
+        readme_summary,
+        generated_file_stems,
+        evidence_text,
+    )
     keyword_pool: List[str] = []
     keyword_pool.extend(extract_keywords(task_title))
     keyword_pool.extend(extract_keywords(task_description))
@@ -57,57 +183,48 @@ def build_query_context(
         keyword_pool.extend(extract_keywords(Path(str(path_text)).stem)[:3])
 
     anchor_candidates = uniq_str_list(method_entities + phrase_terms + keyword_pool)
-    generic_stopwords = {
-        "results",
-        "report",
-        "analysis",
-        "experimental",
-        "method",
-        "methods",
-        "dataset",
-        "datasets",
-        "figure",
-        "figures",
-        "table",
-        "tables",
-        "output",
-        "outputs",
-        "section",
-        "summary",
-        "write",
-        "ranked",
-        "top",
+    protected_anchor_keys = {
+        _anchor_key(item)
+        for item in list(method_entities or []) + list(phrase_terms or [])
+        if _anchor_key(item)
     }
     filtered_anchors: List[str] = []
     seen = set()
     for item in anchor_candidates:
-        key = str(item or "").casefold().strip()
-        if not key or key in generic_stopwords or key in seen:
+        key = _anchor_key(item)
+        if not key or key in GENERIC_ANCHOR_STOPWORDS or key in seen:
+            continue
+        if key not in protected_anchor_keys and is_bio_domain("bioinformatics") and not _looks_like_bio_anchor(item):
             continue
         seen.add(key)
         filtered_anchors.append(str(item).strip())
 
-    filtered_anchor_keys = {candidate.casefold() for candidate in filtered_anchors}
+    filtered_anchor_keys = {_anchor_key(candidate) for candidate in filtered_anchors}
     ordered: List[str] = []
     ordered_seen = set()
     for item in method_entities:
-        key = item.casefold()
+        key = _anchor_key(item)
         if key in ordered_seen or key not in filtered_anchor_keys:
             continue
         ordered.append(item)
         ordered_seen.add(key)
     for item in phrase_terms:
-        key = item.casefold()
+        key = _anchor_key(item)
         if key in ordered_seen or key not in filtered_anchor_keys:
             continue
         ordered.append(item)
         ordered_seen.add(key)
     for item in filtered_anchors:
-        key = item.casefold()
+        key = _anchor_key(item)
         if key in ordered_seen:
             continue
         ordered.append(item)
         ordered_seen.add(key)
+    strict_bio_anchors = [
+        item
+        for item in ordered
+        if _looks_like_bio_anchor(item)
+    ]
 
     return {
         "domain_context": "bioinformatics",
@@ -115,6 +232,9 @@ def build_query_context(
         "method_entities": uniq_str_list(method_entities)[:12],
         "method_aliases": method_aliases[:12],
         "domain_phrases": phrase_terms[:12],
+        "research_ready": bool(strict_bio_anchors or method_entities),
+        "skip_reason": None if bool(strict_bio_anchors or method_entities) else "insufficient_domain_anchors",
+        "strict_bio_anchor_terms": strict_bio_anchors[:8],
     }
 
 
@@ -132,6 +252,22 @@ def build_method_query_seeds(
     methods = uniq_str_list(method_entities or [])
     if not methods:
         return []
+    known_method_acronyms = {"CCSN", "CSN", "GEM", "NDM", "CNDM"}
+    method_like_terms = [
+        entity
+        for entity in methods
+        if (
+            str(entity).upper() in known_method_acronyms
+            or re.search(
+                r"\b(network|framework|model|algorithm|method|matrix|representation|embedding)\b",
+                str(entity),
+                flags=re.IGNORECASE,
+            )
+        )
+    ]
+    if not method_like_terms:
+        return []
+    methods = method_like_terms
     combined_text = "\n".join([task_title, task_description, readme_summary]).casefold()
     method_keys = {
         entity.upper()
@@ -283,6 +419,14 @@ def sanitize_query(
     text = re.sub(r"\s+", " ", str(query or "")).strip(" .,:;-")
     if not text:
         return ""
+    words = [
+        word
+        for word in text.split()
+        if _anchor_key(word).strip(".,:;()[]{}") not in GENERIC_ANCHOR_STOPWORDS
+    ]
+    text = " ".join(words).strip()
+    if not text:
+        return ""
     if is_bio_domain(domain_context):
         replacements = [
             (r"\bdisease[-\s]*context\s+bias\b", "disease association"),
@@ -295,6 +439,9 @@ def sanitize_query(
         has_anchor = any(has_term(lowered, term) for term in anchor_terms)
         if not has_anchor and anchor_terms:
             text = f"{' '.join(anchor_terms[:2])} {text}".strip()
+        if not any(_looks_like_bio_anchor(term) and has_term(text, term) for term in anchor_terms):
+            if not _looks_like_bio_anchor(text):
+                return ""
     words = text.split()
     if len(words) > 16:
         text = " ".join(words[:16])
@@ -316,6 +463,8 @@ def generate_queries_with_llm(
 ) -> List[str]:
     """Generate research queries using the LLM service."""
     if not llm_service or not hasattr(llm_service, "chat"):
+        return []
+    if is_bio_domain(domain_context) and not anchor_terms:
         return []
     evidence_lines: List[str] = []
     for card in evidence_cards[:6]:
@@ -386,6 +535,8 @@ def generate_queries_heuristic(
     """Generate research queries heuristically."""
     anchor_terms = uniq_str_list(anchor_terms or [])
     method_entities = uniq_str_list(method_entities or [])
+    if is_bio_domain(domain_context) and not anchor_terms:
+        return []
     method_queries = build_method_query_seeds(
         task_title=task_title,
         task_description=task_description,

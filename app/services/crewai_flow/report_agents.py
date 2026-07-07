@@ -27,6 +27,12 @@ from .report_stage_contracts import ChapterDraftPayload, OutlineStagePayload
 logger = logging.getLogger(__name__)
 
 
+def _report_debug(message: str) -> None:
+    text = f"[report-debug] {message}"
+    logger.info(text)
+    print(text, flush=True)
+
+
 class _ConfiguredReportAgent(CrewAIConfigMixin):
     stage_name = "ReportStage"
     agent_config_key = ""
@@ -98,18 +104,36 @@ class _ConfiguredReportAgent(CrewAIConfigMixin):
         return Agent(**kwargs)
 
     def _build_runtime_agent(self, *, context: Dict[str, Any]) -> Agent:
+        _report_debug(
+            f"{self.stage_name} build_runtime_agent start "
+            f"runtime_enabled={bool(get_runtime_config().crewai_report_runtime_enabled)} "
+            f"context_keys={','.join(sorted(context.keys()))}"
+        )
         llm = self._build_runtime_llm()
         if llm is None or not bool(get_runtime_config().crewai_report_runtime_enabled):
             raise RuntimeError(f"{self.stage_name} runtime is not available")
+        _report_debug(f"{self.stage_name} build_runtime_agent llm_ready={llm is not None}")
         agent_config = self._get_agent_config(self.agent_config_key, **context)
-        return self._materialize_agent(agent_config, llm=llm)
+        _report_debug(
+            f"{self.stage_name} build_runtime_agent config_ready "
+            f"agent_config_key={self.agent_config_key}"
+        )
+        agent_obj = self._materialize_agent(agent_config, llm=llm)
+        _report_debug(
+            f"{self.stage_name} build_runtime_agent done "
+            f"role={str(getattr(agent_obj, 'role', '') or '').strip()}"
+        )
+        return agent_obj
 
     def _trim_text(self, text: str, *, max_chars: int) -> str:
-        trim = getattr(self.executor, "_trim_text", None)
-        if callable(trim):
-            return str(trim(text, max_chars=max_chars))
         raw = str(text or "")
-        return raw if len(raw) <= max_chars else raw[: max_chars - 3] + "..."
+        if max_chars <= 0:
+            return ""
+        if len(raw) <= max_chars:
+            return raw
+        if max_chars <= 3:
+            return raw[:max_chars]
+        return raw[: max_chars - 3].rstrip() + "..."
 
     def _task_prompt(
         self,
@@ -205,18 +229,54 @@ class _ConfiguredReportAgent(CrewAIConfigMixin):
         last_error: Optional[Exception] = None
         feedback: Optional[str] = None
         for attempt in range(max(0, int(retry_limit)) + 1):
+            prepare_started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_sync prepare_agent start "
+                f"attempt={attempt + 1}/{retry_limit + 1}"
+            )
             agent_obj = self._build_runtime_agent(context=context)
+            _report_debug(
+                f"{self.stage_name} kickoff_sync prepare_agent done "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"elapsed={time.perf_counter() - prepare_started:.2f}s"
+            )
+            prompt_started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_sync build_prompt start "
+                f"attempt={attempt + 1}/{retry_limit + 1}"
+            )
             prompt = self._task_prompt(context=context, validation_feedback=feedback)
+            _report_debug(
+                f"{self.stage_name} kickoff_sync build_prompt done "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"prompt_chars={len(prompt)} "
+                f"elapsed={time.perf_counter() - prompt_started:.2f}s"
+            )
             started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_sync start "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"response_model={response_model.__name__} prompt_chars={len(prompt)}"
+            )
             try:
                 output = agent_obj.kickoff(prompt, response_format=response_model)
                 if asyncio.iscoroutine(output):
                     raise RuntimeError(f"{self.stage_name} kickoff unexpectedly returned a coroutine")
                 structured = self._coerce_response_model(output, response_model)
+                _report_debug(
+                    f"{self.stage_name} kickoff_sync done "
+                    f"attempt={attempt + 1}/{retry_limit + 1} "
+                    f"elapsed={time.perf_counter() - started:.2f}s"
+                )
                 return agent_obj, output, structured, attempt, time.perf_counter() - started
             except Exception as exc:
                 last_error = exc
                 feedback = str(exc)
+                _report_debug(
+                    f"{self.stage_name} kickoff_sync error "
+                    f"attempt={attempt + 1}/{retry_limit + 1} "
+                    f"elapsed={time.perf_counter() - started:.2f}s error={exc}"
+                )
                 if attempt >= retry_limit:
                     break
         raise RuntimeError(f"{self.stage_name} failed after retries: {last_error}") from last_error
@@ -231,16 +291,52 @@ class _ConfiguredReportAgent(CrewAIConfigMixin):
         last_error: Optional[Exception] = None
         feedback: Optional[str] = None
         for attempt in range(max(0, int(retry_limit)) + 1):
+            prepare_started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_async prepare_agent start "
+                f"attempt={attempt + 1}/{retry_limit + 1}"
+            )
             agent_obj = self._build_runtime_agent(context=context)
+            _report_debug(
+                f"{self.stage_name} kickoff_async prepare_agent done "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"elapsed={time.perf_counter() - prepare_started:.2f}s"
+            )
+            prompt_started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_async build_prompt start "
+                f"attempt={attempt + 1}/{retry_limit + 1}"
+            )
             prompt = self._task_prompt(context=context, validation_feedback=feedback)
+            _report_debug(
+                f"{self.stage_name} kickoff_async build_prompt done "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"prompt_chars={len(prompt)} "
+                f"elapsed={time.perf_counter() - prompt_started:.2f}s"
+            )
             started = time.perf_counter()
+            _report_debug(
+                f"{self.stage_name} kickoff_async start "
+                f"attempt={attempt + 1}/{retry_limit + 1} "
+                f"response_model={response_model.__name__} prompt_chars={len(prompt)}"
+            )
             try:
                 output = await agent_obj.kickoff_async(prompt, response_format=response_model)
                 structured = self._coerce_response_model(output, response_model)
+                _report_debug(
+                    f"{self.stage_name} kickoff_async done "
+                    f"attempt={attempt + 1}/{retry_limit + 1} "
+                    f"elapsed={time.perf_counter() - started:.2f}s"
+                )
                 return agent_obj, output, structured, attempt, time.perf_counter() - started
             except Exception as exc:
                 last_error = exc
                 feedback = str(exc)
+                _report_debug(
+                    f"{self.stage_name} kickoff_async error "
+                    f"attempt={attempt + 1}/{retry_limit + 1} "
+                    f"elapsed={time.perf_counter() - started:.2f}s error={exc}"
+                )
                 if attempt >= retry_limit:
                     break
         raise RuntimeError(f"{self.stage_name} failed after retries: {last_error}") from last_error
@@ -320,6 +416,11 @@ class OutlineStage(_ConfiguredReportAgent):
         evidence_cards: List[Dict[str, Any]],
         style_profile: Dict[str, Any],
     ) -> Dict[str, Any]:
+        stage_started = time.perf_counter()
+        _report_debug(
+            f"OutlineStage run start evidence_cards={len(evidence_cards or [])} "
+            f"style_keys={','.join(sorted(dict(style_profile or {}).keys()))}"
+        )
         evidence_digest = []
         evidence_note_ids: List[str] = []
         evidence_group_counts: Dict[str, int] = {}
@@ -348,11 +449,20 @@ class OutlineStage(_ConfiguredReportAgent):
                     "node_id": card.get("node_id"),
                 }
             )
+        _report_debug(
+            "OutlineStage evidence_digest ready "
+            f"entries={len(evidence_digest)} ids={len(evidence_note_ids)} "
+            f"groups={json.dumps(evidence_group_counts, ensure_ascii=False, sort_keys=True)}"
+        )
         max_total_chapters = self.executor._parse_positive_int_env("REPORT_MAX_CHAPTERS") or 6
         reserve_slots = int(bool(style_profile.get("force_fixed_background", True))) + int(
             bool(style_profile.get("force_fixed_conclusion", True))
         )
         max_middle_chapters = max(1, max_total_chapters - reserve_slots)
+        digest_json = self._trim_text(
+            json.dumps(evidence_digest, ensure_ascii=False, separators=(",", ":")),
+            max_chars=60000,
+        )
         context = {
             "task_title": task_title,
             "task_description": task_description,
@@ -361,17 +471,28 @@ class OutlineStage(_ConfiguredReportAgent):
             "evidence_count": len(evidence_cards or []),
             "evidence_note_ids": evidence_note_ids,
             "evidence_group_counts": evidence_group_counts,
-            "evidence_digest_json": self._trim_text(
-                json.dumps(evidence_digest, ensure_ascii=False, separators=(",", ":")),
-                max_chars=60000,
-            ),
+            "evidence_digest_json": digest_json,
         }
+        _report_debug(
+            "OutlineStage context ready "
+            f"max_total_chapters={max_total_chapters} "
+            f"max_middle_chapters={max_middle_chapters} "
+            f"digest_chars={len(digest_json)}"
+        )
         agent_obj, output, structured, retry_count, _elapsed = self._kickoff_sync(
             context=context,
             response_model=ReportOutlineContract,
             retry_limit=1,
         )
+        _report_debug(
+            "OutlineStage kickoff returned "
+            f"elapsed={_elapsed:.2f}s retry_count={retry_count}"
+        )
         parsed = structured.model_dump(mode="python")
+        _report_debug(
+            "OutlineStage parsed "
+            f"middle_chapters={len(list(parsed.get('middle_chapters') or []))}"
+        )
         all_ids = {
             str(card.get("note_id", "")).strip()
             for card in evidence_cards
@@ -396,12 +517,15 @@ class OutlineStage(_ConfiguredReportAgent):
         if not dynamic_chapters:
             raise RuntimeError("OutlineStage produced no usable middle chapters")
 
+        _report_debug(f"OutlineStage dynamic_chapters ready count={len(dynamic_chapters)}")
         chapters = self.executor._compose_outline_with_fixed_chapters(
             dynamic_chapters=dynamic_chapters,
             evidence_cards=evidence_cards,
             style_profile=style_profile,
             max_total_chapters=max_total_chapters,
         )
+        _report_debug(f"OutlineStage fixed_chapters composed count={len(chapters)}")
+        _report_debug("OutlineStage review_payload start")
         reviewed_outline = self.executor._review_report_outline_payload(
             outline_payload={
                 "title": str(parsed.get("title", "")).strip() or f"{task_title} - Experimental Results",
@@ -416,6 +540,7 @@ class OutlineStage(_ConfiguredReportAgent):
             evidence_cards=evidence_cards,
             style_profile=style_profile,
         )
+        _report_debug("OutlineStage review_payload done")
         validated = OutlineStagePayload.model_validate(reviewed_outline)
         payload = validated.model_dump(mode="python")
         trace = self._stage_trace(
@@ -426,6 +551,11 @@ class OutlineStage(_ConfiguredReportAgent):
             output_model=OutlineStagePayload.__name__,
             response_model=ReportOutlineContract,
             retry_count=retry_count,
+        )
+        _report_debug(
+            "OutlineStage run done "
+            f"chapters={len(list(payload.get('chapters') or []))} "
+            f"elapsed={time.perf_counter() - stage_started:.2f}s"
         )
         return {"payload": payload, "trace": trace}
 
@@ -474,7 +604,7 @@ class ChapterDraftStage(_ConfiguredReportAgent):
         background_numeric_policy = str(profile.get("background_numeric_policy", "forbid")).strip().lower()
         results_numeric_policy = str(profile.get("results_numeric_policy", "require")).strip().lower()
         judge_enabled = self.executor._read_bool_env("REPORT_JUDGE_ENABLED", default=True)
-        max_rewrite_rounds = self.executor._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 2
+        max_rewrite_rounds = self.executor._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 4
         max_rewrite_rounds = max(0, min(max_rewrite_rounds, 5))
 
         context = {

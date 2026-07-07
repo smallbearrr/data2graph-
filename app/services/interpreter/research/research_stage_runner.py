@@ -74,6 +74,7 @@ class DeepResearchStageRunner:
             "method_paper_note_ids": [],
             "queries": [],
             "papers": [],
+            "rejected_papers": [],
             "research_note_ids": [],
             "skipped": False,
             "skip_reason": None,
@@ -103,8 +104,21 @@ class DeepResearchStageRunner:
         manifest["domain_context"] = query_context.get("domain_context")
         manifest["anchor_terms"] = uniq_str_list(query_context.get("anchor_terms") or [])
         manifest["method_entities"] = uniq_str_list(query_context.get("method_entities") or [])
+        manifest["strict_bio_anchor_terms"] = uniq_str_list(query_context.get("strict_bio_anchor_terms") or [])
         method_aliases = list(query_context.get("method_aliases") or [])
         domain_phrases = uniq_str_list(query_context.get("domain_phrases") or [])
+        if not bool(query_context.get("research_ready", True)):
+            manifest["skipped"] = True
+            manifest["skip_reason"] = str(query_context.get("skip_reason") or "insufficient_domain_anchors")
+            summary_text = self.artifact_writer.render_summary(
+                task_title=task_title,
+                queries=[],
+                manifest=manifest,
+            )
+            return {
+                **manifest,
+                **self.artifact_writer.write_research_artifacts(manifest=manifest, summary_text=summary_text),
+            }
         focus_method_entities = derive_method_focus_entities(
             method_entities=list(query_context.get("method_entities") or []),
             method_aliases=method_aliases,
@@ -154,6 +168,7 @@ class DeepResearchStageRunner:
         )[:12]
 
         papers: List[Dict[str, Any]] = []
+        rejected_papers: List[Dict[str, Any]] = []
         canonical_rows = lookup_method_papers(
             task_title=task_title,
             task_description=task_description,
@@ -179,14 +194,17 @@ class DeepResearchStageRunner:
                     biorxiv_rows.extend(search_biorxiv(query, max_results=per_query_results, session=self.session))
                 except Exception as exc:
                     logger.info("DeepResearch bioRxiv search failed for %s: %s", query, exc)
-        papers = self.ranker.dedupe_and_rank_papers(
-            hydrate_preprint_rows(papers + biorxiv_rows, session=self.session),
+        candidate_rows = hydrate_preprint_rows(papers + biorxiv_rows, session=self.session)
+        ranked_payload = self.ranker.dedupe_rank_and_filter_papers(
+            candidate_rows,
             keyword_terms=keyword_terms,
             anchor_terms=list(manifest.get("anchor_terms") or []),
             method_entities=focus_method_entities,
             domain_context=str(manifest.get("domain_context") or "generic"),
             max_papers=max_papers,
         )
+        papers = list(ranked_payload.get("accepted") or [])
+        rejected_papers = list(ranked_payload.get("rejected") or [])
         if len(papers) < min(3, max_papers):
             fallback_rows: List[Dict[str, Any]] = []
             for query in queries[: max(1, len(queries))]:
@@ -200,20 +218,24 @@ class DeepResearchStageRunner:
                     )
                 except Exception as exc:
                     logger.info("DeepResearch fallback search failed for %s: %s", query, exc)
-            papers = self.ranker.dedupe_and_rank_papers(
-                hydrate_preprint_rows(papers + fallback_rows, session=self.session),
+            candidate_rows = hydrate_preprint_rows(candidate_rows + fallback_rows, session=self.session)
+            ranked_payload = self.ranker.dedupe_rank_and_filter_papers(
+                candidate_rows,
                 keyword_terms=keyword_terms,
                 anchor_terms=list(manifest.get("anchor_terms") or []),
                 method_entities=focus_method_entities,
                 domain_context=str(manifest.get("domain_context") or "generic"),
                 max_papers=max_papers,
             )
+            papers = list(ranked_payload.get("accepted") or [])
+            rejected_papers = list(ranked_payload.get("rejected") or [])
 
         min_score = max(
             0.0,
-            min(1.0, read_float_env("REPORT_PAPER_RESEARCH_MIN_SCORE", default=0.25)),
+            min(1.0, read_float_env("REPORT_PAPER_RESEARCH_MIN_SCORE", default=0.45)),
         )
         papers = [paper for paper in papers if float(paper.get("score") or 0.0) >= min_score][:max_papers]
+        manifest["rejected_papers"] = rejected_papers[: max_papers * 3]
         if not papers:
             manifest["skipped"] = True
             manifest["skip_reason"] = "no_papers"

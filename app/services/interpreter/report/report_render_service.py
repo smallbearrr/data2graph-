@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -13,10 +14,31 @@ class ReportRenderService:
     @staticmethod
     def strip_public_reference_section(report_markdown: str) -> str:
         text = str(report_markdown or "").strip()
-        marker = "\n## References\n"
-        if marker in text:
-            return text.rsplit(marker, 1)[0].rstrip()
+        match = re.search(r"(?im)^##\s+References\s*$", text)
+        if match:
+            return text[: match.start()].rstrip()
         return text
+
+    @staticmethod
+    def _unwrap_content_markdown_envelopes(markdown: str) -> str:
+        parts = re.split(r"(\n\s*\n)", str(markdown or ""))
+        changed = False
+        for index, part in enumerate(parts):
+            raw = str(part or "").strip()
+            if not (raw.startswith("{") and raw.endswith("}")):
+                continue
+            try:
+                payload = json.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            content = str(payload.get("content_markdown") or payload.get("content") or "").strip()
+            if not content:
+                continue
+            parts[index] = content
+            changed = True
+        return "".join(parts) if changed else str(markdown or "")
 
     @staticmethod
     def select_public_paper_source(note: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -27,7 +49,7 @@ class ReportRenderService:
                 continue
             source_kind = str(source.get("source_kind") or source.get("kind") or "").strip().lower()
             looks_like_paper = source_kind == "paper" or any(
-                str(source.get(key) or "").strip() for key in ("doi", "arxiv_id", "title", "pdf_url")
+                str(source.get(key) or "").strip() for key in ("doi", "arxiv_id", "pdf_url")
             )
             if not looks_like_paper:
                 continue
@@ -48,7 +70,7 @@ class ReportRenderService:
         ]
 
     def note_is_method_paper(self, note: Dict[str, Any]) -> bool:
-        if self.select_public_paper_source(note) is None:
+        if not self.note_report_paper_eligible(note):
             return False
         tags = {str(item).strip().lower() for item in (note.get("tags") or []) if str(item).strip()}
         if "paper:method" in tags:
@@ -57,6 +79,29 @@ class ReportRenderService:
         if bool(metadata.get("is_method_paper")):
             return True
         return False
+
+    @classmethod
+    def note_report_paper_eligible(cls, note: Dict[str, Any]) -> bool:
+        if cls.select_public_paper_source(note) is None:
+            return False
+        metadata = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
+        if metadata.get("report_eligible") is False:
+            return False
+        relevance = metadata.get("relevance_decision") if isinstance(metadata, dict) else {}
+        if (
+            str(metadata.get("agent") or "").strip() == "deep_research"
+            and not isinstance(relevance, dict)
+        ):
+            return False
+        if (
+            str(metadata.get("agent") or "").strip() == "deep_research"
+            and isinstance(relevance, dict)
+            and "accepted" not in relevance
+        ):
+            return False
+        if isinstance(relevance, dict) and relevance.get("accepted") is False:
+            return False
+        return True
 
     @staticmethod
     def format_public_bibliography_entry(source: Dict[str, Any]) -> str:
@@ -89,6 +134,188 @@ class ReportRenderService:
         if url:
             parts.append(url)
         return " ".join(part.strip() for part in parts if part.strip()).strip()
+
+    def _seed_public_bibliography(
+        self,
+        bibliography_entries: Optional[List[Dict[str, Any]]],
+    ) -> Tuple[Dict[str, int], Dict[str, int], List[Dict[str, Any]]]:
+        note_to_index: Dict[str, int] = {}
+        paper_key_to_index: Dict[str, int] = {}
+        entries: List[Dict[str, Any]] = []
+        for raw_entry in bibliography_entries or []:
+            if not isinstance(raw_entry, dict):
+                continue
+            entry = dict(raw_entry)
+            try:
+                index = int(entry.get("index") or len(entries) + 1)
+            except (TypeError, ValueError):
+                index = len(entries) + 1
+            entry["index"] = index
+            source = entry.get("source") if isinstance(entry.get("source"), dict) else {}
+            paper_key = str(entry.get("paper_key") or EvidenceStore.source_identity_key(source) or "").strip()
+            if not paper_key:
+                paper_key = f"entry:{index}"
+            entry["paper_key"] = paper_key
+            entry.setdefault("note_ids", [])
+            if not str(entry.get("formatted_text") or "").strip() and source:
+                entry["formatted_text"] = self.format_public_bibliography_entry(source)
+            paper_key_to_index.setdefault(paper_key, index)
+            for note_id in entry.get("note_ids") or []:
+                normalized = str(note_id or "").strip()
+                if normalized:
+                    note_to_index.setdefault(normalized, index)
+            entries.append(entry)
+        return note_to_index, paper_key_to_index, entries
+
+    def _ensure_public_bibliography_entry(
+        self,
+        *,
+        note_id: str,
+        note: Dict[str, Any],
+        note_to_index: Dict[str, int],
+        paper_key_to_index: Dict[str, int],
+        bibliography_entries: List[Dict[str, Any]],
+    ) -> Optional[int]:
+        source = self.select_public_paper_source(note)
+        if not source:
+            return None
+        paper_key = EvidenceStore.source_identity_key(source) or f"note:{note_id}"
+        index = paper_key_to_index.get(paper_key)
+        if index is None:
+            index = len(bibliography_entries) + 1
+            paper_key_to_index[paper_key] = index
+            bibliography_entries.append(
+                {
+                    "index": index,
+                    "paper_key": paper_key,
+                    "note_ids": [note_id],
+                    "title": source.get("title"),
+                    "authors": list(source.get("authors") or []),
+                    "venue": source.get("venue"),
+                    "year": source.get("year"),
+                    "doi": source.get("doi"),
+                    "arxiv_id": source.get("arxiv_id"),
+                    "url": source.get("url"),
+                    "pdf_url": source.get("pdf_url"),
+                    "query": source.get("query"),
+                    "source": source,
+                    "formatted_text": self.format_public_bibliography_entry(source),
+                }
+            )
+        else:
+            entry = next(
+                (row for row in bibliography_entries if int(row.get("index") or 0) == index),
+                None,
+            )
+            if isinstance(entry, dict) and note_id not in (entry.get("note_ids") or []):
+                entry.setdefault("note_ids", []).append(note_id)
+        note_to_index[note_id] = index
+        return index
+
+    def sanitize_public_report_markdown(
+        self,
+        *,
+        text: str,
+        notes_map: Optional[Dict[str, Dict[str, Any]]] = None,
+        citation_map: Optional[Dict[str, int]] = None,
+        bibliography_entries: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        note_lookup = notes_map if isinstance(notes_map, dict) else {}
+        public_source = self.strip_public_reference_section(str(text or ""))
+        public_source = self._unwrap_content_markdown_envelopes(public_source)
+        citation_pattern = re.compile(r"\[\s*Card(?:\s+|[-:]+)\s*([^\]\s]+)\s*\]", flags=re.IGNORECASE)
+        note_to_index, paper_key_to_index, bibliography_payload = self._seed_public_bibliography(
+            bibliography_entries
+        )
+        for note_id, index in dict(citation_map or {}).items():
+            normalized_note_id = str(note_id or "").strip()
+            if not normalized_note_id:
+                continue
+            try:
+                note_to_index.setdefault(normalized_note_id, int(index))
+            except (TypeError, ValueError):
+                continue
+
+        for match in citation_pattern.finditer(public_source):
+            note_id = str(match.group(1) or "").strip()
+            if not note_id:
+                continue
+            note = note_lookup.get(note_id) or {}
+            if not self.note_report_paper_eligible(note):
+                continue
+            self._ensure_public_bibliography_entry(
+                note_id=note_id,
+                note=note,
+                note_to_index=note_to_index,
+                paper_key_to_index=paper_key_to_index,
+                bibliography_entries=bibliography_payload,
+            )
+
+        def _replace_citation(match: re.Match[str]) -> str:
+            note_id = str(match.group(1) or "").strip()
+            note = note_lookup.get(note_id) or {}
+            if not self.note_report_paper_eligible(note):
+                return ""
+            index = note_to_index.get(note_id)
+            return f"[{index}]" if index is not None else ""
+
+        public_markdown = citation_pattern.sub(_replace_citation, public_source)
+        public_markdown = re.sub(r"[ \t]+\n", "\n", public_markdown)
+        public_markdown = re.sub(r"\s+([,.;:])", r"\1", public_markdown)
+        public_markdown = re.sub(r"\(\s*\)", "", public_markdown)
+        public_markdown = re.sub(r"\n{3,}", "\n\n", public_markdown).strip()
+        if bibliography_payload:
+            referenced_indices = {
+                int(match.group(1))
+                for match in re.finditer(r"(?<!Card\s)\[(\d+)\]", public_markdown)
+            }
+            kept_entries = [
+                entry
+                for entry in bibliography_payload
+                if int(entry.get("index") or 0) in referenced_indices
+            ]
+            index_remap = {
+                int(entry.get("index") or 0): index
+                for index, entry in enumerate(kept_entries, start=1)
+            }
+
+            def _replace_numeric_citation(match: re.Match[str]) -> str:
+                old_index = int(match.group(1))
+                new_index = index_remap.get(old_index)
+                return f"[{new_index}]" if new_index is not None else match.group(0)
+
+            public_markdown = re.sub(
+                r"(?<!Card\s)\[(\d+)\]",
+                _replace_numeric_citation,
+                public_markdown,
+            )
+            remapped_note_to_index: Dict[str, int] = {}
+            for entry in kept_entries:
+                old_index = int(entry.get("index") or 0)
+                new_index = index_remap.get(old_index)
+                if new_index is None:
+                    continue
+                entry["index"] = new_index
+                for note_id in entry.get("note_ids") or []:
+                    normalized_note_id = str(note_id or "").strip()
+                    if normalized_note_id:
+                        remapped_note_to_index[normalized_note_id] = new_index
+            note_to_index = remapped_note_to_index
+            bibliography_payload = kept_entries
+        if bibliography_payload:
+            lines = [public_markdown, "", "## References", ""] if public_markdown else ["## References", ""]
+            for entry in sorted(bibliography_payload, key=lambda row: int(row.get("index") or 0)):
+                formatted = str(entry.get("formatted_text") or "").strip()
+                if formatted:
+                    lines.append(f"{entry['index']}. {formatted}")
+            public_markdown = "\n".join(lines).strip() + "\n"
+        elif public_markdown:
+            public_markdown = public_markdown + "\n"
+        return {
+            "public_markdown": public_markdown,
+            "citation_map": note_to_index,
+            "bibliography_entries": bibliography_payload,
+        }
 
     @staticmethod
     def canonical_paper_reference_url(url: str) -> str:
@@ -241,7 +468,11 @@ class ReportRenderService:
     ) -> List[str]:
         existing = self.owner._uniq_str_list(chapter.get("selected_method_paper_ids") or [])
         if existing:
-            return [note_id for note_id in existing if note_id in notes_map]
+            return [
+                note_id
+                for note_id in existing
+                if note_id in notes_map and self.note_report_paper_eligible(notes_map.get(note_id) or {})
+            ]
 
         chapter_role = str(
             chapter.get("chapter_role")
@@ -260,6 +491,8 @@ class ReportRenderService:
             if not isinstance(note, dict):
                 continue
             if not self.note_is_method_paper(note):
+                continue
+            if not self.note_report_paper_eligible(note):
                 continue
             note_key = str(note_id).strip()
             if not note_key:
@@ -301,7 +534,9 @@ class ReportRenderService:
             candidate_method_ids = [
                 note_id
                 for note_id in candidate_ids
-                if note_id in notes_map and self.note_is_method_paper(notes_map.get(note_id) or {})
+                if note_id in notes_map
+                and self.note_is_method_paper(notes_map.get(note_id) or {})
+                and self.note_report_paper_eligible(notes_map.get(note_id) or {})
             ]
             if candidate_method_ids:
                 order_map = {
@@ -316,8 +551,7 @@ class ReportRenderService:
                 )
                 return self.owner._uniq_str_list(candidate_method_ids)[:paper_cap]
 
-        ranked_method_candidates.sort()
-        return [note_id for _, _, note_id in ranked_method_candidates[:paper_cap]]
+        return []
 
     def normalize_chapter_output_for_render(
         self,
@@ -415,69 +649,21 @@ class ReportRenderService:
             chapter_outputs=normalized_chapter_outputs,
             notes_map=note_lookup,
         )
-        public_source = self.strip_public_reference_section(internal_markdown)
-        citation_pattern = re.compile(r"\[Card\s+([^\]]+)\]", flags=re.IGNORECASE)
-        note_to_index: Dict[str, int] = {}
-        paper_key_to_index: Dict[str, int] = {}
-        bibliography_entries: List[Dict[str, Any]] = []
-
-        for match in citation_pattern.finditer(public_source):
-            note_id = str(match.group(1) or "").strip()
-            if not note_id:
-                continue
-            note = note_lookup.get(note_id) or {}
-            source = self.select_public_paper_source(note)
-            if not source:
-                continue
-            paper_key = EvidenceStore.source_identity_key(source) or f"note:{note_id}"
-            index = paper_key_to_index.get(paper_key)
-            if index is None:
-                index = len(bibliography_entries) + 1
-                paper_key_to_index[paper_key] = index
-                bibliography_entries.append(
-                    {
-                        "index": index,
-                        "paper_key": paper_key,
-                        "note_ids": [note_id],
-                        "title": source.get("title"),
-                        "authors": list(source.get("authors") or []),
-                        "venue": source.get("venue"),
-                        "year": source.get("year"),
-                        "doi": source.get("doi"),
-                        "arxiv_id": source.get("arxiv_id"),
-                        "url": source.get("url"),
-                        "pdf_url": source.get("pdf_url"),
-                        "query": source.get("query"),
-                        "source": source,
-                        "formatted_text": self.format_public_bibliography_entry(source),
-                    }
-                )
-            else:
-                entry = next(
-                    (row for row in bibliography_entries if int(row.get("index") or 0) == index),
-                    None,
-                )
-                if isinstance(entry, dict) and note_id not in (entry.get("note_ids") or []):
-                    entry.setdefault("note_ids", []).append(note_id)
-            note_to_index.setdefault(note_id, index)
-
-        def _replace_citation(match: re.Match[str]) -> str:
-            note_id = str(match.group(1) or "").strip()
-            index = note_to_index.get(note_id)
-            return f"[{index}]" if index is not None else ""
-
-        public_markdown = citation_pattern.sub(_replace_citation, public_source)
-        public_markdown = re.sub(r"[ \t]+\n", "\n", public_markdown)
-        public_markdown = re.sub(r"\s+([,.;:])", r"\1", public_markdown)
-        public_markdown = re.sub(r"\(\s*\)", "", public_markdown)
-        public_markdown = re.sub(r"\n{3,}", "\n\n", public_markdown).strip()
-        if bibliography_entries:
-            lines = [public_markdown, "", "## References", ""] if public_markdown else ["## References", ""]
-            for entry in bibliography_entries:
-                lines.append(f"{entry['index']}. {entry['formatted_text']}")
-            public_markdown = "\n".join(lines).strip() + "\n"
-        elif public_markdown:
-            public_markdown = public_markdown + "\n"
+        public_payload = self.sanitize_public_report_markdown(
+            text=internal_markdown,
+            notes_map=note_lookup,
+        )
+        public_markdown = str(public_payload.get("public_markdown") or "")
+        note_to_index = {
+            str(note_id): int(index)
+            for note_id, index in dict(public_payload.get("citation_map") or {}).items()
+            if str(note_id).strip()
+        }
+        bibliography_entries = [
+            dict(entry)
+            for entry in (public_payload.get("bibliography_entries") or [])
+            if isinstance(entry, dict)
+        ]
 
         chapter_citation_map: Dict[int, Dict[str, int]] = {}
         chapter_bibliography_map: Dict[int, List[Dict[str, Any]]] = {}

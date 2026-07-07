@@ -116,6 +116,9 @@ class TaskExecutorReportArtifactsMixin:
     def _note_is_method_paper(self, note: Dict[str, Any]) -> bool:
         return self._report_render_service().note_is_method_paper(note)
 
+    def _note_report_paper_eligible(self, note: Dict[str, Any]) -> bool:
+        return self._report_render_service().note_report_paper_eligible(note)
+
     @staticmethod
     def _format_public_bibliography_entry(source: Dict[str, Any]) -> str:
         return ReportRenderService.format_public_bibliography_entry(source)

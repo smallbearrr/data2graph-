@@ -106,14 +106,20 @@ class ResearchArtifactWriter:
             if str(paper.get("source_tier") or "") == "primary"
             else "paper:background"
         )
+        relevance_decision = (
+            dict(paper.get("relevance_decision") or {})
+            if isinstance(paper.get("relevance_decision"), dict)
+            else {}
+        )
         metadata = {
-            "report_eligible": True,
+            "report_eligible": bool(paper.get("report_eligible", relevance_decision.get("accepted", True))),
             "agent": "deep_research",
             "schema": "deep_research.paper_note.v1",
             "paper_identity_key": source_key,
             "provider": paper.get("provider"),
             "query": paper.get("query"),
             "relevance_score": paper.get("score"),
+            "relevance_decision": relevance_decision,
             "method_entities": uniq_str_list(paper.get("method_entity_hits") or []),
             "title_method_entities": uniq_str_list(paper.get("title_method_entity_hits") or []),
             "is_method_paper": bool(paper.get("is_method_paper")),

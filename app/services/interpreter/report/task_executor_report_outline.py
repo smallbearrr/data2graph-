@@ -2028,6 +2028,7 @@ class TaskExecutorReportOutlineMixin:
                 note_id
                 for note_id in grouped["all"]
                 if self._select_public_paper_source(note_map.get(note_id) or {})
+                and self._note_report_paper_eligible(note_map.get(note_id) or {})
             ]
         )
         method_paper_ids = self._uniq_str_list(
@@ -2192,6 +2193,7 @@ class TaskExecutorReportOutlineMixin:
                 note_id
                 for note_id, note in note_map.items()
                 if self._select_public_paper_source(note)
+                and self._note_report_paper_eligible(note)
             ]
         )
         local_result_ids = self._uniq_str_list(

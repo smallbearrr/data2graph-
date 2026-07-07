@@ -154,7 +154,7 @@ def build_global_judge_prompt(
     rhetoric_totals: Dict[str, Any],
     figure_usage: Dict[str, Any],
 ) -> str:
-    report_text = _trim_text(report_markdown, max_chars=120000)
+    report_text = str(report_markdown or "")
     chapter_json = _to_json_text(chapter_judge_results, max_chars=18000)
     citation_json = _to_json_text(citation_totals, max_chars=6000)
     rhetoric_json = _to_json_text(rhetoric_totals, max_chars=6000)
@@ -195,6 +195,16 @@ Return STRICT JSON only:
     "structure_completeness": 0
   }},
   "overall_score": 0,
+  "document_issues": [
+    {{
+      "issue_id": "stable issue id",
+      "chapter_title": "chapter title if clear",
+      "exact_excerpt": "exact contiguous text from the report that should be changed",
+      "problem": "specific problem",
+      "required_change": "specific local change required",
+      "severity": "critical|major|minor"
+    }}
+  ],
   "document_level_issues": ["issue 1", "issue 2"],
   "priority_fix_order": ["fix 1", "fix 2"],
   "confidence": 0.0
@@ -204,5 +214,70 @@ Rules:
 - Do not output markdown/code fences.
 - Do not include keys outside schema.
 - Keep issues and fix order specific and actionable.
+- For every repairable issue, include one `document_issues` entry with an exact excerpt copied from the report.
+- Do not invent excerpts; if an issue is global and cannot be localized, leave `exact_excerpt` empty.
+- Treat raw JSON objects, contract wrappers, or `"content_markdown"` envelopes in the public report as structure/readability issues.
+- Treat unresolved card-like markers such as `[Card ...]`, `[Card-...]`, or `[Card:...]` as citation integrity issues.
+- Treat contradictory numeric summaries within the report as faithfulness/readability issues and localize the exact conflicting sentence or paragraph.
+"""
+
+
+def build_global_report_repair_prompt(
+    *,
+    task_title: str,
+    task_description: str,
+    report_markdown: str,
+    global_judge: Dict[str, Any],
+    judge_issues: List[Dict[str, Any]],
+    previous_failures: List[Dict[str, Any]],
+) -> str:
+    report_text = str(report_markdown or "")
+    judge_json = _to_json_text(global_judge, max_chars=18000)
+    issue_json = _to_json_text(judge_issues, max_chars=22000)
+    previous_json = _to_json_text(previous_failures, max_chars=12000)
+
+    return f"""You are repairing one local section of the final public markdown for a scientific Experimental Results report.
+
+Task title: {task_title}
+Task description: {task_description}
+
+Report markdown section to patch:
+{report_text}
+
+Global judge result:
+{judge_json}
+
+Judge issues to repair:
+{issue_json}
+
+Previously skipped or failed patches:
+{previous_json}
+
+Return STRICT JSON only:
+{{
+  "patches": [
+    {{
+      "issue_id": "stable issue id",
+      "find": "exact contiguous text copied from the report",
+      "replace": "replacement text",
+      "rationale": "short reason"
+    }}
+  ],
+  "notes": ["optional note"]
+}}
+
+Rules:
+- Only edit this supplied section, and only fix issues listed above. Do not rewrite the whole report.
+- Do not request or rely on full report context.
+- Each `find` value must be an exact contiguous excerpt from this section.
+- Generate patches only for issues with a non-empty `exact_excerpt`.
+- Each patch `find` must be inside this section and must repair the issue's localized excerpt; do not choose unrelated report text.
+- Prefer replacing the smallest paragraph or sentence that fully fixes the issue.
+- If a problem cannot be fixed by exact replacement, omit that patch.
+- Do not add unsupported claims or new numeric values.
+- Remove or qualify irrelevant citations instead of inventing new references.
+- Preserve figure and table links unless the issue explicitly concerns that link.
+- Do not output markdown/code fences.
+- Do not include keys outside this schema.
 """
 

@@ -14,6 +14,7 @@ import csv
 import copy
 import asyncio
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Set
@@ -619,7 +620,15 @@ class PlanExecutorInterpreter:
             return value[:max_chars]
         return value[: max_chars - 3] + "..."
 
+    @staticmethod
+    def _report_debug(message: str) -> None:
+        text = f"[report-debug] {message}"
+        logger.info(text)
+        print(text, flush=True)
+
     def _summarize_text_to_limit(self, value: str, *, max_chars: int) -> Optional[str]:
+        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+            return None
         value_hash = hashlib.sha1(value.encode("utf-8")).hexdigest()
         cache_key = f"{value_hash}:{max_chars}"
         cached = self._text_summary_cache.get(cache_key)
@@ -645,10 +654,21 @@ class PlanExecutorInterpreter:
         )
 
         try:
+            started = time.perf_counter()
+            self._report_debug(
+                "LLM compression start "
+                f"input_chars={len(value_for_prompt)} max_chars={max_chars}"
+            )
             summarized = self.llm_service.chat(prompt, temperature=0.1)
         except Exception as e:
+            self._report_debug(f"LLM compression failed error={e}")
             logger.warning("LLM compression failed, fallback to truncation: %s", e)
             return None
+        self._report_debug(
+            "LLM compression done "
+            f"elapsed={time.perf_counter() - started:.2f}s "
+            f"output_chars={len(str(summarized or ''))}"
+        )
 
         if not summarized:
             return None
@@ -665,6 +685,8 @@ class PlanExecutorInterpreter:
             return None
         text = str(value)
         if len(text) <= max_chars:
+            return text
+        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
             return text
         summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
         if summarized is not None:
@@ -1849,6 +1871,8 @@ class PlanExecutorInterpreter:
         if not tree_node:
             return ""
 
+        started = time.perf_counter()
+        self._report_debug(f"collect_dependency_context start node={node_id}")
         context_parts: List[str] = []
         collected_ids: Set[int] = set()
         render_card_limit = self._read_int_env("EVIDENCE_DEP_CONTEXT_CARD_LIMIT", default=20)
@@ -1862,14 +1886,27 @@ class PlanExecutorInterpreter:
         ).strip()
         evidence_enabled = self._evidence_persist_enabled()
         notes_map = self.evidence_store.load_notes_map() if evidence_enabled else {}
+        self._report_debug(
+            "collect_dependency_context notes_loaded "
+            f"evidence_enabled={evidence_enabled} notes={len(notes_map or {})}"
+        )
 
         def _add_record_context(label: str, record: NodeExecutionRecord) -> str:
+            record_started = time.perf_counter()
+            self._report_debug(
+                "collect_dependency_context render_record start "
+                f"node={record.node_id} label={label!r}"
+            )
             block = [f"### {label} Evidence Card [{record.node_id}] {record.node_name}"]
             if record.task_type:
                 block.append(f"- Task Type: {record.task_type.value}")
 
             note_ids = self._record_note_ids(record)
             selected_note_ids = note_ids
+            self._report_debug(
+                "collect_dependency_context record_notes "
+                f"node={record.node_id} note_ids={len(note_ids)} limit={render_card_limit}"
+            )
             if evidence_enabled and len(note_ids) > render_card_limit:
                 try:
                     reranked = self.evidence_store.rerank_note_ids(
@@ -1893,11 +1930,17 @@ class PlanExecutorInterpreter:
                 note = notes_map.get(note_id)
                 if not note or not isinstance(note, dict):
                     continue
+                note_started = time.perf_counter()
                 rendered_note_count += 1
                 title = self._trim_text(str(note.get("title", "")).strip(), max_chars=180) or "Evidence Card"
                 claim = self._trim_text(str(note.get("claim", "")).strip(), max_chars=1200)
                 summary = self._trim_text(str(note.get("summary", "")).strip(), max_chars=800)
                 quality_score = note.get("quality_score")
+                self._report_debug(
+                    "collect_dependency_context render_note done "
+                    f"record={record.node_id} note={note_id} "
+                    f"elapsed={time.perf_counter() - note_started:.2f}s"
+                )
 
                 block.append(f"- Card `{note_id}`: {title}")
                 if claim:
@@ -1952,7 +1995,13 @@ class PlanExecutorInterpreter:
                 ]
                 if non_image_files:
                     block.append(f"- Artifacts: {', '.join(non_image_files[:8])}")
-            return "\n".join(block)
+            rendered = "\n".join(block)
+            self._report_debug(
+                "collect_dependency_context render_record done "
+                f"node={record.node_id} rendered_notes={rendered_note_count} "
+                f"chars={len(rendered)} elapsed={time.perf_counter() - record_started:.2f}s"
+            )
+            return rendered
 
         candidate_ids: List[int] = []
 
@@ -1978,6 +2027,11 @@ class PlanExecutorInterpreter:
                 if self._node_layer_index(candidate_node) == current_layer - 1:
                     candidate_ids.append(int(candidate_id))
 
+        self._report_debug(
+            "collect_dependency_context candidates "
+            f"node={node_id} candidate_ids={candidate_ids}"
+        )
+
         for upstream_id in candidate_ids:
             if upstream_id in collected_ids:
                 continue
@@ -1987,7 +2041,13 @@ class PlanExecutorInterpreter:
                 label = "Dependency Task" if upstream_id in (tree_node.dependencies or []) else "Upstream Task"
                 context_parts.append(_add_record_context(label, record))
 
-        return "\n\n".join(context_parts)
+        context = "\n\n".join(context_parts)
+        self._report_debug(
+            "collect_dependency_context done "
+            f"node={node_id} collected={sorted(collected_ids)} "
+            f"chars={len(context)} elapsed={time.perf_counter() - started:.2f}s"
+        )
+        return context
 
     def _scan_generated_file_states(self) -> Dict[str, int]:
         """

@@ -349,6 +349,9 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         }
 
     def _summarize_text_to_limit(self, text: str, *, max_chars: int) -> Optional[str]:
+        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+            return None
+
         value_hash = hashlib.sha1(text.encode("utf-8")).hexdigest()
         cache_key = f"{value_hash}:{max_chars}"
         cached = self._text_summary_cache.get(cache_key)
@@ -395,6 +398,8 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         if not text:
             return ""
         if len(text) <= max_chars:
+            return text
+        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
             return text
         summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
         if summarized is not None:
@@ -641,5 +646,3 @@ def execute_task(
         skip_info_gathering=skip_info_gathering,
         is_visualization=is_visualization
     )
-
-

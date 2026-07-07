@@ -39,7 +39,8 @@ def run_report_only(
 
     if cfg.image_max_count is not None:
         os.environ["IMAGE_MAX_COUNT"] = str(cfg.image_max_count)
-    os.environ.setdefault("REPORT_PAPER_RESEARCH_ENABLED", "false")
+    os.environ.setdefault("REPORT_PAPER_RESEARCH_ENABLED", "true")
+    os.environ.setdefault("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", "true")
     os.environ.setdefault("OTEL_SDK_DISABLED", "true")
     os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
     mpl_dir = (Path(cfg.output_dir).resolve() / ".mpl").resolve()
@@ -96,6 +97,7 @@ def run_report_only(
 def run_app(cfg: AppConfig) -> None:
     load_dotenv()
     output_dir = Path(cfg.output_dir).resolve()
+    os.environ.setdefault("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", "true")
     local_share = (output_dir / ".local" / "share").resolve()
     local_share.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("XDG_DATA_HOME", str(local_share))

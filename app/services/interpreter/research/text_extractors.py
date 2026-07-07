@@ -10,33 +10,89 @@ def extract_keywords(text: str) -> List[str]:
     """Extract ordered keywords from free text."""
     if not text:
         return []
+    expanded_text = re.sub(r"[_/\\-]+", " ", str(text or ""))
     candidates: List[str] = []
     candidates.extend(re.findall(r"`([^`]{2,80})`", text))
     candidates.extend(re.findall(r"\b[A-Z][A-Za-z0-9_\-/]{2,}\b", text))
     candidates.extend(re.findall(r"\b[a-zA-Z][a-zA-Z0-9_\-/]{3,}\b", text))
+    candidates.extend(re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", expanded_text))
+    candidates.extend(re.findall(r"\b[a-zA-Z][a-zA-Z0-9]{3,}\b", expanded_text))
     stopwords = {
+        "about",
+        "actual",
+        "agent",
+        "analyses",
         "this",
         "that",
         "with",
         "from",
         "using",
+        "used",
         "results",
+        "result",
         "report",
+        "reporting",
         "analysis",
+        "analyze",
         "dataset",
+        "datasets",
         "method",
         "methods",
+        "metric",
+        "metrics",
         "paper",
+        "papers",
         "study",
         "their",
         "there",
         "have",
         "were",
+        "when",
+        "only",
         "into",
         "between",
         "through",
         "based",
         "experimental",
+        "english",
+        "requirements",
+        "requirement",
+        "readme",
+        "reference",
+        "references",
+        "include",
+        "including",
+        "keep",
+        "write",
+        "words",
+        "word",
+        "comprehensive",
+        "completed",
+        "upstream",
+        "generated",
+        "artifacts",
+        "artifact",
+        "section",
+        "sections",
+        "visualizations",
+        "visualization",
+        "figures",
+        "figure",
+        "tables",
+        "table",
+        "identifier",
+        "available",
+        "concrete",
+        "quantitative",
+        "findings",
+        "claims",
+        "grounded",
+        "computed",
+        "values",
+        "invent",
+        "task",
+        "tasks",
+        "required",
     }
     ordered: List[str] = []
     seen = set()
@@ -85,6 +141,13 @@ def canonicalize_method_phrase(value: Any) -> str:
 def extract_domain_phrases(*texts: str) -> List[str]:
     """Extract canonical domain-specific phrases from texts."""
     patterns: List[Tuple[str, str]] = [
+        ("RNA-binding protein", r"\brna[-\s]?binding\s+proteins?\b|\brbps?\b"),
+        ("protein binding", r"\bprotein[-\s]?binding\b"),
+        ("protein sequence", r"\bprotein\s+sequences?\b"),
+        ("BLASTP", r"\bblastp\b"),
+        ("feature importance", r"\bfeature\s+importance\b"),
+        ("terminal ablation", r"\bterminal\s+ablation\b"),
+        ("threshold scan", r"\bthreshold\s+scan\b"),
         ("single-cell RNA-seq", r"\bsingle[-\s]cell(?:\s+rna[-\s]?seq)?\b"),
         ("single-cell transcriptomics", r"\bsingle[-\s]cell\s+transcriptomic\w*\b"),
         ("cell-specific network", r"\bcell[-\s]specific\s+network\b"),
@@ -96,11 +159,15 @@ def extract_domain_phrases(*texts: str) -> List[str]:
         ("gene set", r"\bgene\s+set\b"),
         ("reactome", r"\breactome\b"),
         ("clustering", r"\bcluster(?:ing)?\b"),
+        ("ClinVar", r"\bclinvar\b"),
+        ("GWAS", r"\bgwas\b|\bgenome[-\s]wide\s+association\b"),
+        ("gene variant", r"\bgene\s+variants?\b|\bgenetic\s+variants?\b"),
+        ("bioinformatics", r"\bbioinformatics?\b"),
     ]
     found: List[str] = []
     seen = set()
     for text in texts:
-        blob = str(text or "")
+        blob = re.sub(r"[_/\\-]+", " ", str(text or ""))
         if not blob.strip():
             continue
         for canonical, pattern in patterns:

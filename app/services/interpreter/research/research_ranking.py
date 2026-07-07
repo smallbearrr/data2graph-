@@ -10,6 +10,96 @@ from .text_extractors import is_bio_domain, matching_terms, normalize_entity_tex
 
 
 class ResearchPaperRanker:
+    BIO_RELEVANCE_TERMS = {
+        "rna_binding": ["rna-binding", "rna binding", "rbp", "rbps"],
+        "protein": ["protein", "proteome", "proteomic", "amino acid"],
+        "sequence": ["sequence", "blast", "blastp", "alignment", "homology"],
+        "gene": ["gene", "genetic", "genomic", "genome", "expression"],
+        "variant": ["variant", "mutation", "clinvar", "gwas", "phenotype"],
+        "pathway": ["pathway", "reactome", "enrichment", "gene set"],
+        "single_cell": ["single-cell", "single cell", "scrna", "transcriptomic", "rna-seq"],
+        "bioinformatics": ["bioinformatics", "computational biology", "biomedical"],
+    }
+
+    @classmethod
+    def match_bio_relevance_terms(cls, text: str) -> List[str]:
+        lowered = str(text or "").casefold()
+        hits: List[str] = []
+        for label, terms in cls.BIO_RELEVANCE_TERMS.items():
+            if any(term in lowered for term in terms):
+                hits.append(label)
+        return hits
+
+    def relevance_decision(
+        self,
+        paper: Dict[str, Any],
+        *,
+        anchor_terms: List[str],
+        method_entities: Optional[List[str]],
+        method_entity_hits: List[str],
+        title_method_entity_hits: List[str],
+        domain_context: str,
+    ) -> Dict[str, Any]:
+        if not is_bio_domain(domain_context):
+            return {
+                "accepted": True,
+                "reason": "non_bio_domain",
+                "bio_term_hits": [],
+                "anchor_hits": [],
+                "method_entity_hits": uniq_str_list(method_entity_hits),
+                "title_method_entity_hits": uniq_str_list(title_method_entity_hits),
+            }
+
+        title_text = str(paper.get("title") or "")
+        body_text = " ".join(
+            [
+                title_text,
+                str(paper.get("summary") or ""),
+                str(paper.get("abstract") or ""),
+            ]
+        )
+        bio_hits = self.match_bio_relevance_terms(body_text)
+        anchor_hits = matching_terms(body_text, anchor_terms)
+        title_anchor_hits = matching_terms(title_text, anchor_terms)
+        method_hits = uniq_str_list(method_entity_hits or matching_terms(body_text, method_entities))
+        title_method_hits = uniq_str_list(title_method_entity_hits or matching_terms(title_text, method_entities))
+
+        if not bio_hits:
+            return {
+                "accepted": False,
+                "reason": "no_bio_domain_terms",
+                "bio_term_hits": [],
+                "anchor_hits": anchor_hits,
+                "title_anchor_hits": title_anchor_hits,
+                "method_entity_hits": method_hits,
+                "title_method_entity_hits": title_method_hits,
+            }
+        if not (anchor_hits or method_hits or title_method_hits):
+            return {
+                "accepted": False,
+                "reason": "no_task_context_overlap",
+                "bio_term_hits": bio_hits,
+                "anchor_hits": anchor_hits,
+                "title_anchor_hits": title_anchor_hits,
+                "method_entity_hits": method_hits,
+                "title_method_entity_hits": title_method_hits,
+            }
+        if title_anchor_hits or title_method_hits:
+            reason = "title_context_match"
+        elif anchor_hits and len(bio_hits) >= 1:
+            reason = "abstract_context_match"
+        else:
+            reason = "method_context_match"
+        return {
+            "accepted": True,
+            "reason": reason,
+            "bio_term_hits": bio_hits,
+            "anchor_hits": anchor_hits,
+            "title_anchor_hits": title_anchor_hits,
+            "method_entity_hits": method_hits,
+            "title_method_entity_hits": title_method_hits,
+        }
+
     def score_paper(
         self,
         paper: Dict[str, Any],
@@ -172,6 +262,7 @@ class ResearchPaperRanker:
         method_entities: Optional[List[str]] = None,
         domain_context: str,
         max_papers: int,
+        include_rejected: bool = False,
     ) -> List[Dict[str, Any]]:
         deduped: Dict[str, Dict[str, Any]] = {}
         for paper in papers:
@@ -200,6 +291,16 @@ class ResearchPaperRanker:
                 title_method_entity_hits,
             )
             current["supporting_paper_signal"] = self.infer_supporting_paper_signal(current)
+            relevance = self.relevance_decision(
+                current,
+                anchor_terms=anchor_terms,
+                method_entities=method_entities,
+                method_entity_hits=method_entity_hits,
+                title_method_entity_hits=title_method_entity_hits,
+                domain_context=domain_context,
+            )
+            current["relevance_decision"] = relevance
+            current["report_eligible"] = bool(relevance.get("accepted"))
             current["score"] = self.score_paper(
                 current,
                 keyword_terms,
@@ -209,6 +310,10 @@ class ResearchPaperRanker:
                 title_method_entity_hits=title_method_entity_hits,
                 domain_context=domain_context,
             )
+            if not bool(relevance.get("accepted")):
+                current["score"] = min(float(current.get("score") or 0.0), 0.05)
+                if not include_rejected:
+                    continue
             existing = deduped.get(source_key)
             if existing is None or float(current.get("score") or 0.0) > float(existing.get("score") or 0.0):
                 current["source_identity_key"] = source_key
@@ -222,3 +327,37 @@ class ResearchPaperRanker:
             ),
         )
         return ordered[:max_papers]
+
+    def dedupe_rank_and_filter_papers(
+        self,
+        papers: List[Dict[str, Any]],
+        *,
+        keyword_terms: List[str],
+        anchor_terms: List[str],
+        method_entities: Optional[List[str]] = None,
+        domain_context: str,
+        max_papers: int,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        ranked = self.dedupe_and_rank_papers(
+            papers,
+            keyword_terms=keyword_terms,
+            anchor_terms=anchor_terms,
+            method_entities=method_entities,
+            domain_context=domain_context,
+            max_papers=max(max_papers * 4, max_papers),
+            include_rejected=True,
+        )
+        accepted = [
+            paper
+            for paper in ranked
+            if bool((paper.get("relevance_decision") or {}).get("accepted"))
+        ][:max_papers]
+        rejected = [
+            paper
+            for paper in ranked
+            if not bool((paper.get("relevance_decision") or {}).get("accepted"))
+        ]
+        return {
+            "accepted": accepted,
+            "rejected": rejected,
+        }

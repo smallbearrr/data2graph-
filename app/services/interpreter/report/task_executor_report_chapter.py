@@ -24,6 +24,12 @@ class TaskExecutorReportChapterMixin:
     """Report chapter drafting and judge aggregation methods for TaskExecutor."""
 
     @staticmethod
+    def _report_debug(message: str) -> None:
+        text = f"[report-debug] {message}"
+        logger.info(text)
+        print(text, flush=True)
+
+    @staticmethod
     def _chapter_notes_map(notes_content: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         notes_map: Dict[str, Dict[str, Any]] = {}
         for note in notes_content or []:
@@ -104,6 +110,28 @@ class TaskExecutorReportChapterMixin:
             " ".join(signal_terms),
         ]
         return " ".join(str(part or "").strip() for part in parts if str(part or "").strip())
+
+    def _note_report_paper_eligible(self, note: Dict[str, Any]) -> bool:
+        if not self._select_public_paper_source(note):
+            return False
+        metadata = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
+        if metadata.get("report_eligible") is False:
+            return False
+        relevance = metadata.get("relevance_decision") if isinstance(metadata, dict) else {}
+        if (
+            str(metadata.get("agent") or "").strip() == "deep_research"
+            and not isinstance(relevance, dict)
+        ):
+            return False
+        if (
+            str(metadata.get("agent") or "").strip() == "deep_research"
+            and isinstance(relevance, dict)
+            and "accepted" not in relevance
+        ):
+            return False
+        if isinstance(relevance, dict) and relevance.get("accepted") is False:
+            return False
+        return True
 
     def _supporting_paper_rank_row(
         self,
@@ -319,7 +347,10 @@ class TaskExecutorReportChapterMixin:
         paper_candidate_ids: List[str] = []
         local_candidate_ids: List[str] = []
         for note_id in non_glossary_candidates:
-            if self._select_public_paper_source(notes_map.get(note_id) or {}):
+            note = notes_map.get(note_id) or {}
+            if self._select_public_paper_source(note):
+                if not self._note_report_paper_eligible(note):
+                    continue
                 paper_candidate_ids.append(note_id)
             else:
                 local_candidate_ids.append(note_id)
@@ -335,7 +366,10 @@ class TaskExecutorReportChapterMixin:
         local_tokens = self._supporting_similarity_tokens(local_context_text)
         local_trend_markers = self._supporting_trend_markers(local_context_text)
 
-        reserve_paper_slots = min(max_supporting_paper_notes, max(0, max_notes - len(glossary_ids)))
+        reserve_paper_slots = 0 if prioritized_local_ids else min(
+            max_supporting_paper_notes,
+            max(0, max_notes - len(glossary_ids)),
+        )
         local_budget = max(0, max_notes - len(glossary_ids) - reserve_paper_slots)
         if paper_candidate_ids and prioritized_local_ids:
             local_budget = max(1, local_budget)
@@ -1047,7 +1081,7 @@ class TaskExecutorReportChapterMixin:
             goals_text = "- Summarize key evidence and conclusions for this chapter."
 
         judge_enabled = self._read_bool_env("REPORT_JUDGE_ENABLED", default=True)
-        max_rewrite_rounds = self._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 2
+        max_rewrite_rounds = self._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 4
         max_rewrite_rounds = max(0, min(max_rewrite_rounds, 5))
 
         language_rule = {
@@ -1247,11 +1281,17 @@ Rules:
         draft_candidate: Dict[str, Any],
         style_profile: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        finalize_started = time.perf_counter()
         profile = style_profile or draft_candidate.get("style_profile") or self._get_report_style_profile()
         chapter_start = float(draft_candidate.get("chapter_start") or time.perf_counter())
         chapter_id = int(draft_candidate.get("chapter_id") or chapter_bundle.get("chapter_id") or 0)
         chapter_title = str(draft_candidate.get("chapter_title") or chapter_bundle.get("chapter_title") or "").strip() or f"Chapter {chapter_id or 1}"
         chapter_role = str(draft_candidate.get("chapter_role") or chapter_bundle.get("chapter_role") or "").strip() or self._infer_chapter_role(chapter_title)
+        self._report_debug(
+            "ChapterFinalize start "
+            f"chapter={chapter_id} role={chapter_role} "
+            f"title={chapter_title!r}"
+        )
         selected_evidence = self._uniq_str_list(
             draft_candidate.get("selected_evidence") or chapter_bundle.get("selected_evidence") or []
         )
@@ -1326,6 +1366,12 @@ Rules:
         }
         rewrite_history: List[Dict[str, Any]] = []
         chapter_notes_map = self._chapter_notes_map(chapter_bundle.get("notes_content") or [])
+        self._report_debug(
+            "ChapterFinalize prepared "
+            f"chapter={chapter_id} judge_enabled={judge_enabled} "
+            f"max_rewrite_rounds={max_rewrite_rounds} "
+            f"selected_evidence={len(selected_evidence)} notes={len(chapter_notes_map)}"
+        )
         selected_method_paper_ids = self._uniq_str_list(
             draft_candidate.get("selected_method_paper_ids") or chapter_bundle.get("selected_method_paper_ids") or []
         )
@@ -1429,33 +1475,6 @@ Rules:
                         ),
                     }
                 )
-            supporting_cited = any(
-                note_id in cited_card_positions for note_id in selected_supporting_paper_ids
-            )
-            if selected_supporting_paper_ids:
-                if chapter_role in {"background", "methods"} and not supporting_cited:
-                    policy_violations.append(
-                        {
-                            "type": "supporting_paper_optional_missing",
-                            "message": (
-                                "Supporting papers were selected for this chapter but not cited. "
-                                "This is optional for Background/Methods, but adding one directly related supporting paper can strengthen context."
-                            ),
-                            "missing_supporting_paper_ids": list(selected_supporting_paper_ids),
-                        }
-                    )
-                elif chapter_role in {"results", "conclusion", "other"} and not supporting_cited:
-                    policy_violations.append(
-                        {
-                            "type": "supporting_paper_citation_missing",
-                            "message": (
-                                "Directly related supporting papers were selected but not cited. "
-                                "Keep local findings primary, and add at least one supporting paper only when it directionally agrees with those findings."
-                            ),
-                            "missing_supporting_paper_ids": list(selected_supporting_paper_ids),
-                        }
-                    )
-
             max_section_figures = self._parse_positive_int_env("REPORT_SECTION_MAX_FIGURES") or 5
             strict_figure_reference = self._read_bool_env(
                 "REPORT_SECTION_FIGURE_STRICT", default=True
@@ -1496,9 +1515,17 @@ Rules:
             final_section_tables = list(section_tables)
 
             if not judge_enabled:
+                self._report_debug(f"ChapterFinalize judge skipped chapter={chapter_id}")
                 break
 
             judge_start = time.perf_counter()
+            self._report_debug(
+                "ChapterFinalize judge start "
+                f"chapter={chapter_id} round={len(judge_rounds) + 1} "
+                f"timeout={self._report_chapter_judge_timeout_seconds()} "
+                f"content_chars={len(processed)} "
+                f"violations={len(final_policy_violations)}"
+            )
             chapter_judge = self.report_judge_service.judge_chapter(
                 task_title=task_title,
                 task_description=task_description,
@@ -1512,24 +1539,17 @@ Rules:
                 style_profile=profile,
                 timeout_seconds=self._report_chapter_judge_timeout_seconds(),
             )
-            judge_seconds_total += time.perf_counter() - judge_start
+            judge_elapsed = time.perf_counter() - judge_start
+            judge_seconds_total += judge_elapsed
             judge_dump = chapter_judge.model_dump(by_alias=True)
-            supporting_rewrite_required = any(
-                str(item.get("type") or "").strip() == "supporting_paper_citation_missing"
-                for item in final_policy_violations
+            self._report_debug(
+                "ChapterFinalize judge done "
+                f"chapter={chapter_id} round={len(judge_rounds) + 1} "
+                f"elapsed={judge_elapsed:.2f}s "
+                f"status={judge_dump.get('judge_status')} "
+                f"pass={judge_dump.get('pass')} "
+                f"overall={judge_dump.get('overall_score')}"
             )
-            if supporting_rewrite_required and bool(judge_dump.get("pass", False)):
-                judge_dump["pass"] = False
-                critical_issues = list(judge_dump.get("critical_issues") or [])
-                rewrite_suggestions = list(judge_dump.get("rewrite_suggestions") or [])
-                critical_issues.append(
-                    "Add at least one directly related supporting paper citation while keeping local evidence primary."
-                )
-                rewrite_suggestions.append(
-                    "Preserve local quantitative conclusions, then add one selected supporting paper that is directionally consistent with those findings."
-                )
-                judge_dump["critical_issues"] = self._uniq_str_list(critical_issues)
-                judge_dump["rewrite_suggestions"] = self._uniq_str_list(rewrite_suggestions)
             judge_rounds.append(judge_dump)
             final_judge_result = dict(judge_dump)
 
@@ -1547,6 +1567,12 @@ Rules:
                 policy_violations=list(final_policy_violations or []),
             )
             rewrite_start = time.perf_counter()
+            self._report_debug(
+                "ChapterFinalize rewrite start "
+                f"chapter={chapter_id} round={rewrite_rounds + 1} "
+                f"timeout={self._report_chapter_rewrite_timeout_seconds()} "
+                f"prompt_chars={len(rewrite_prompt)}"
+            )
             rewrite_raw = self.llm_service.chat(
                 prompt=rewrite_prompt,
                 temperature=0.2,
@@ -1555,6 +1581,12 @@ Rules:
             rewrite_elapsed = time.perf_counter() - rewrite_start
             rewrite_seconds_total += rewrite_elapsed
             rewrite_rounds += 1
+            self._report_debug(
+                "ChapterFinalize rewrite done "
+                f"chapter={chapter_id} round={rewrite_rounds} "
+                f"elapsed={rewrite_elapsed:.2f}s "
+                f"raw_chars={len(str(rewrite_raw or ''))}"
+            )
             rewrite_contract_parse = parse_json_contract(
                 raw_text=rewrite_raw,
                 schema_name="report_chapter.rewrite.v1",
@@ -1602,6 +1634,11 @@ Rules:
                 },
             }
         chapter_total_seconds = round(time.perf_counter() - chapter_start, 4)
+        self._report_debug(
+            "ChapterFinalize done "
+            f"chapter={chapter_id} elapsed={time.perf_counter() - finalize_started:.2f}s "
+            f"judge_rounds={len(judge_rounds)} rewrite_rounds={rewrite_rounds}"
+        )
         timing_payload = {
             "generation_seconds": round(generation_seconds, 4),
             "judge_seconds": round(judge_seconds_total, 4),

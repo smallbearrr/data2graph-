@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,382 @@ class ReportArtifactService:
         self.owner = owner
         self.flow_service = flow_service
         self.render_service = render_service
+
+    @staticmethod
+    def _report_debug(message: str) -> None:
+        text = f"[report-debug] {message}"
+        logger.info(text)
+        print(text, flush=True)
+
+    @staticmethod
+    def _has_raw_card_marker(markdown: str) -> bool:
+        return bool(
+            re.search(
+                r"\[\s*Card(?:\s+|[-:]+)\s*[^\]\s]+\s*\]",
+                str(markdown or ""),
+                flags=re.IGNORECASE,
+            )
+        )
+
+    @staticmethod
+    def _apply_report_repair_patches(
+        *,
+        report_markdown: str,
+        patches: List[Dict[str, Any]],
+        allowed_excerpts: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        text = str(report_markdown or "")
+        applied: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, Any]] = []
+        allowed = [str(item) for item in (allowed_excerpts or []) if str(item).strip()]
+        for index, patch in enumerate(patches or [], start=1):
+            find_text = str(patch.get("find") or "")
+            replace_text = str(patch.get("replace") or "")
+            if not find_text.strip():
+                skipped.append({**dict(patch), "skip_reason": "empty_find", "patch_index": index})
+                continue
+            if allowed:
+                matching_allowed = [
+                    (allowed_index, excerpt)
+                    for allowed_index, excerpt in enumerate(allowed)
+                    if find_text in excerpt
+                ]
+                if not matching_allowed:
+                    skipped.append(
+                        {
+                            **dict(patch),
+                            "skip_reason": "outside_judge_excerpt",
+                            "patch_index": index,
+                        }
+                    )
+                    continue
+                unique_regions = [
+                    (allowed_index, excerpt)
+                    for allowed_index, excerpt in matching_allowed
+                    if text.count(excerpt) == 1
+                ]
+                if len(unique_regions) != 1:
+                    skipped.append(
+                        {
+                            **dict(patch),
+                            "skip_reason": "allowed_excerpt_not_unique",
+                            "match_count": len(unique_regions),
+                            "patch_index": index,
+                        }
+                    )
+                    continue
+                allowed_index, excerpt = unique_regions[0]
+                local_count = excerpt.count(find_text)
+                if local_count != 1:
+                    skipped.append(
+                        {
+                            **dict(patch),
+                            "skip_reason": "find_not_unique_in_allowed_excerpt",
+                            "match_count": local_count,
+                            "patch_index": index,
+                        }
+                    )
+                    continue
+                if find_text == replace_text:
+                    skipped.append({**dict(patch), "skip_reason": "no_change", "patch_index": index})
+                    continue
+                repaired_excerpt = excerpt.replace(find_text, replace_text, 1)
+                text = text.replace(excerpt, repaired_excerpt, 1)
+                allowed[allowed_index] = repaired_excerpt
+                applied.append({**dict(patch), "patch_index": index})
+                continue
+
+            count = text.count(find_text)
+            if count != 1:
+                skipped.append(
+                    {
+                        **dict(patch),
+                        "skip_reason": "find_not_unique",
+                        "match_count": count,
+                        "patch_index": index,
+                    }
+                )
+                continue
+            if find_text == replace_text:
+                skipped.append({**dict(patch), "skip_reason": "no_change", "patch_index": index})
+                continue
+            text = text.replace(find_text, replace_text, 1)
+            applied.append({**dict(patch), "patch_index": index})
+        return {
+            "report_markdown": text,
+            "applied": applied,
+            "skipped": skipped,
+            "changed": text != str(report_markdown or ""),
+        }
+
+    @staticmethod
+    def _global_judge_issue_rows(global_judge_payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        raw_issues = global_judge_payload.get("document_issues")
+        if isinstance(raw_issues, list):
+            for index, item in enumerate(raw_issues, start=1):
+                if not isinstance(item, dict):
+                    continue
+                issue_id = str(item.get("issue_id") or f"global-issue-{index}").strip()
+                problem = str(item.get("problem") or item.get("issue") or "").strip()
+                required_change = str(item.get("required_change") or item.get("fix") or "").strip()
+                exact_excerpt = str(item.get("exact_excerpt") or item.get("excerpt") or "")
+                rows.append(
+                    {
+                        "issue_id": issue_id,
+                        "chapter_title": str(item.get("chapter_title") or "").strip(),
+                        "exact_excerpt": exact_excerpt,
+                        "problem": problem,
+                        "required_change": required_change,
+                        "severity": str(item.get("severity") or "major").strip(),
+                    }
+                )
+        if rows:
+            return rows
+
+        for index, issue in enumerate(global_judge_payload.get("document_level_issues") or [], start=1):
+            text = str(issue or "").strip()
+            if not text:
+                continue
+            rows.append(
+                {
+                    "issue_id": f"global-issue-{index}",
+                    "chapter_title": "",
+                    "exact_excerpt": "",
+                    "problem": text,
+                    "required_change": "",
+                    "severity": "major",
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _markdown_section_for_issue(report_markdown: str, issue: Dict[str, Any]) -> str:
+        text = str(report_markdown or "")
+        exact_excerpt = str(issue.get("exact_excerpt") or "").strip()
+        if exact_excerpt and exact_excerpt in text:
+            offset = text.find(exact_excerpt)
+        else:
+            chapter_title = str(issue.get("chapter_title") or "").strip()
+            offset = -1
+            if chapter_title:
+                heading_pattern = re.compile(
+                    rf"(?im)^##\s+{re.escape(chapter_title)}\s*$"
+                )
+                match = heading_pattern.search(text)
+                if match:
+                    offset = match.start()
+            if offset < 0:
+                return exact_excerpt
+
+        headings = list(re.finditer(r"(?m)^##\s+.+$", text))
+        if not headings:
+            return text
+        section_start = 0
+        section_end = len(text)
+        for index, heading in enumerate(headings):
+            if heading.start() <= offset:
+                section_start = heading.start()
+                section_end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+            else:
+                break
+        return text[section_start:section_end].strip()
+
+    @staticmethod
+    def _global_judge_layered_pass(global_judge_payload: Dict[str, Any], *, dim_min: int, overall_min: int) -> bool:
+        scores = global_judge_payload.get("dimension_scores")
+        if not isinstance(scores, dict):
+            return False
+        try:
+            values = [float(scores.get(key) or 0.0) for key in ("faithfulness", "citation_integrity", "readability", "structure_completeness")]
+            overall = float(global_judge_payload.get("overall_score") or 0.0)
+        except (TypeError, ValueError):
+            return False
+        return all(value >= float(dim_min) for value in values) and overall >= float(overall_min)
+
+    def _run_public_report_repair_loop(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        public_markdown: str,
+        chapter_judge_results: List[Dict[str, Any]],
+        citation_totals: Dict[str, Any],
+        rhetoric_totals: Dict[str, Any],
+        figure_usage: Dict[str, Any],
+        judge_enabled: bool,
+    ) -> Dict[str, Any]:
+        max_rounds = self.owner._parse_positive_int_env("REPORT_JUDGE_MAX_REPAIR_ROUNDS") or 4
+        max_rounds = max(0, min(int(max_rounds), 10))
+        current_markdown = str(public_markdown or "")
+        repair_history: List[Dict[str, Any]] = []
+        skipped_accumulator: List[Dict[str, Any]] = []
+        global_judge_payload: Dict[str, Any]
+        global_judge_seconds = 0.0
+
+        def run_global_judge(round_index: int) -> Dict[str, Any]:
+            nonlocal global_judge_seconds
+            if not judge_enabled:
+                return {
+                    "pass": True,
+                    "judge_status": "disabled",
+                    "overall_score": None,
+                    "dimension_scores": {},
+                    "document_issues": [],
+                    "document_level_issues": [],
+                    "priority_fix_order": [],
+                    "confidence": 0.0,
+                    "contract": {
+                        "schema": "report_judge.global.v1",
+                        "status": "disabled",
+                        "parse_error": None,
+                    },
+                }
+            try:
+                judge_start = time.perf_counter()
+                judged = self.owner.report_judge_service.judge_global(
+                    task_title=task_title,
+                    task_description=task_description,
+                    report_markdown=current_markdown,
+                    chapter_judge_results=chapter_judge_results,
+                    citation_totals=citation_totals,
+                    rhetoric_totals=rhetoric_totals,
+                    figure_usage=figure_usage or {},
+                    timeout_seconds=self.flow_service.report_global_judge_timeout_seconds(),
+                )
+                global_judge_seconds += time.perf_counter() - judge_start
+                return judged.model_dump(by_alias=True)
+            except Exception as e:
+                logger.warning("Global report judge failed during repair round %s: %s", round_index, e)
+                return {
+                    "pass": False,
+                    "judge_status": "llm_error",
+                    "overall_score": 0.0,
+                    "dimension_scores": {},
+                    "document_issues": [],
+                    "document_level_issues": [str(e)],
+                    "priority_fix_order": ["Retry global judge after report generation stabilizes."],
+                    "confidence": 0.0,
+                    "contract": {
+                        "schema": "report_judge.global.v1",
+                        "status": "llm_error",
+                        "parse_error": str(e),
+                    },
+                }
+
+        global_judge_payload = run_global_judge(0)
+        dim_min = int(getattr(self.owner.report_judge_service, "dim_min", 70) or 70)
+        overall_min = int(getattr(self.owner.report_judge_service, "overall_min", 75) or 75)
+        final_passed = bool(global_judge_payload.get("pass")) and self._global_judge_layered_pass(
+            global_judge_payload,
+            dim_min=dim_min,
+            overall_min=overall_min,
+        )
+        self._report_debug(
+            "ReportRepair initial judge "
+            f"pass={global_judge_payload.get('pass')} "
+            f"overall={global_judge_payload.get('overall_score')} "
+            f"max_rounds={max_rounds}"
+        )
+
+        for round_index in range(1, max_rounds + 1):
+            if final_passed or not judge_enabled:
+                break
+            issue_rows = self._global_judge_issue_rows(global_judge_payload)
+            if not issue_rows:
+                repair_history.append(
+                    {
+                        "round": round_index,
+                        "status": "no_repairable_issues",
+                        "global_judge": global_judge_payload,
+                        "applied": [],
+                        "skipped": [],
+                    }
+                )
+                break
+            grouped_issues: List[Dict[str, Any]] = []
+            for issue in issue_rows:
+                section_markdown = self._markdown_section_for_issue(current_markdown, issue)
+                if not section_markdown:
+                    continue
+                for group in grouped_issues:
+                    if group["section_markdown"] == section_markdown:
+                        group["issues"].append(issue)
+                        break
+                else:
+                    grouped_issues.append({"section_markdown": section_markdown, "issues": [issue]})
+
+            repair_payloads: List[Dict[str, Any]] = []
+            applied: List[Dict[str, Any]] = []
+            skipped: List[Dict[str, Any]] = []
+            for group in grouped_issues:
+                section_markdown = str(group.get("section_markdown") or "")
+                section_issues = list(group.get("issues") or [])
+                repair_payload = self.owner.report_judge_service.build_global_report_repair_patches(
+                    task_title=task_title,
+                    task_description=task_description,
+                    report_markdown=section_markdown,
+                    global_judge=global_judge_payload,
+                    judge_issues=section_issues,
+                    previous_failures=skipped_accumulator[-20:],
+                    timeout_seconds=self.flow_service.report_global_judge_timeout_seconds(),
+                )
+                repair_payloads.append(
+                    {
+                        "section_markdown_chars": len(section_markdown),
+                        "issue_ids": [
+                            str(issue.get("issue_id") or "")
+                            for issue in section_issues
+                            if str(issue.get("issue_id") or "").strip()
+                        ],
+                        "payload": repair_payload,
+                    }
+                )
+                patch_result = self._apply_report_repair_patches(
+                    report_markdown=current_markdown,
+                    patches=list(repair_payload.get("patches") or []),
+                    allowed_excerpts=[section_markdown],
+                )
+                current_markdown = str(patch_result.get("report_markdown") or current_markdown)
+                applied.extend(list(patch_result.get("applied") or []))
+                skipped.extend(list(patch_result.get("skipped") or []))
+            skipped_accumulator.extend(skipped)
+            repair_history.append(
+                {
+                    "round": round_index,
+                    "status": "patched" if applied else "no_patch_applied",
+                    "global_judge": global_judge_payload,
+                    "issues": issue_rows,
+                    "repair_payload": {"local_repairs": repair_payloads},
+                    "applied": applied,
+                    "skipped": skipped,
+                }
+            )
+            self._report_debug(
+                "ReportRepair round "
+                f"round={round_index} applied={len(applied)} skipped={len(skipped)}"
+            )
+            if not applied:
+                break
+            global_judge_payload = run_global_judge(round_index)
+            final_passed = bool(global_judge_payload.get("pass")) and self._global_judge_layered_pass(
+                global_judge_payload,
+                dim_min=dim_min,
+                overall_min=overall_min,
+            )
+
+        repair_exhausted = bool(judge_enabled and not final_passed and len(repair_history) >= max_rounds)
+        return {
+            "markdown": current_markdown,
+            "global_judge": global_judge_payload,
+            "global_judge_seconds": global_judge_seconds,
+            "history": repair_history,
+            "rounds": len(repair_history),
+            "max_rounds": max_rounds,
+            "final_passed": final_passed,
+            "repair_exhausted": repair_exhausted,
+            "unresolved_issues": self._global_judge_issue_rows(global_judge_payload) if not final_passed else [],
+        }
 
     def write_report_runtime_contract(
         self,
@@ -156,6 +533,7 @@ class ReportArtifactService:
         report_judge_summary_path = report_dir / "report_judge_summary.json"
         report_judge_summary_md_path = report_dir / "report_judge_summary.md"
         report_pipeline_meta_path = report_dir / "report_pipeline_meta.json"
+        report_repair_history_path = report_dir / "report_runtime" / "global" / "repair" / "history.json"
 
         public_markdown = str(report_public_markdown if report_public_markdown is not None else report_markdown or "")
         internal_markdown = str(report_internal_markdown if report_internal_markdown is not None else report_markdown or "")
@@ -328,6 +706,10 @@ class ReportArtifactService:
             f.write(self.owner._render_report_judge_summary_markdown(judge_summary_payload))
 
         pipeline_meta_payload = dict(pipeline_meta or {})
+        repair_history = list(pipeline_meta_payload.get("report_repair_history") or [])
+        report_repair_history_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(report_repair_history_path, "w", encoding="utf-8") as f:
+            json.dump(repair_history, f, ensure_ascii=False, indent=2)
         pipeline_meta_payload.setdefault("generated_at", datetime.now().isoformat())
         pipeline_meta_payload.setdefault(
             "judge_enabled",
@@ -362,6 +744,7 @@ class ReportArtifactService:
             "report_judge_summary_path": report_judge_summary_path.relative_to(output_dir).as_posix(),
             "report_judge_summary_md_path": report_judge_summary_md_path.relative_to(output_dir).as_posix(),
             "report_runtime_contract_path": str(runtime_contract.get("contract_path", "")),
+            "report_repair_history_path": report_repair_history_path.relative_to(output_dir).as_posix(),
         }
         pipeline_meta_payload["contract"] = runtime_contract
         with open(report_pipeline_meta_path, "w", encoding="utf-8") as f:
@@ -406,8 +789,10 @@ class ReportArtifactService:
                 "totals": rhetoric_totals,
             },
             "report_judge": judge_summary_payload,
+            "report_repair": judge_summary_payload.get("public_report_repair") or {},
             "report_judge_summary_path": report_judge_summary_path.relative_to(output_dir).as_posix(),
             "report_judge_summary_md_path": report_judge_summary_md_path.relative_to(output_dir).as_posix(),
+            "report_repair_history_path": report_repair_history_path.relative_to(output_dir).as_posix(),
             "report_pipeline_meta_path": report_pipeline_meta_path.relative_to(output_dir).as_posix(),
             "report_runtime_contract": runtime_contract,
             "report_runtime_contract_path": str(runtime_contract.get("contract_path", "")),
@@ -446,6 +831,7 @@ class ReportArtifactService:
             "outline_path": outline_path.relative_to(output_dir).as_posix(),
             "report_judge_summary_path": report_judge_summary_path.relative_to(output_dir).as_posix(),
             "report_judge_summary_md_path": report_judge_summary_md_path.relative_to(output_dir).as_posix(),
+            "report_repair_history_path": report_repair_history_path.relative_to(output_dir).as_posix(),
             "report_pipeline_meta_path": report_pipeline_meta_path.relative_to(output_dir).as_posix(),
             "report_runtime_contract_path": str(runtime_contract.get("contract_path", "")),
         }
@@ -642,53 +1028,21 @@ class ReportArtifactService:
             )
 
         global_judge_seconds = 0.0
-        global_judge_payload: Dict[str, Any]
-        if judge_enabled:
-            try:
-                global_judge_start = time.perf_counter()
-                global_judge = self.owner.report_judge_service.judge_global(
-                    task_title=task_title,
-                    task_description=task_description,
-                    report_markdown=report_markdown,
-                    chapter_judge_results=chapter_judge_results,
-                    citation_totals=citation_totals,
-                    rhetoric_totals=rhetoric_totals,
-                    figure_usage=figure_usage or {},
-                    timeout_seconds=self.flow_service.report_global_judge_timeout_seconds(),
-                )
-                global_judge_seconds = time.perf_counter() - global_judge_start
-                global_judge_payload = global_judge.model_dump(by_alias=True)
-            except Exception as e:
-                logger.warning("Global report judge failed: %s", e)
-                global_judge_payload = {
-                    "pass": False,
-                    "judge_status": "llm_error",
-                    "overall_score": 0.0,
-                    "dimension_scores": {},
-                    "document_level_issues": [str(e)],
-                    "priority_fix_order": ["Retry global judge after report generation stabilizes."],
-                    "confidence": 0.0,
-                    "contract": {
-                        "schema": "report_judge.global.v1",
-                        "status": "llm_error",
-                        "parse_error": str(e),
-                    },
-                }
-        else:
-            global_judge_payload = {
-                "pass": True,
-                "judge_status": "disabled",
-                "overall_score": None,
-                "dimension_scores": {},
-                "document_level_issues": [],
-                "priority_fix_order": [],
-                "confidence": 0.0,
-                "contract": {
-                    "schema": "report_judge.global.v1",
-                    "status": "disabled",
-                    "parse_error": None,
-                },
-            }
+        global_judge_payload: Dict[str, Any] = {
+            "pass": True if not judge_enabled else False,
+            "judge_status": "disabled" if not judge_enabled else "not_run",
+            "overall_score": None if not judge_enabled else 0.0,
+            "dimension_scores": {},
+            "document_issues": [],
+            "document_level_issues": [],
+            "priority_fix_order": [],
+            "confidence": 0.0,
+            "contract": {
+                "schema": "report_judge.global.v1",
+                "status": "disabled" if not judge_enabled else "not_run",
+                "parse_error": None,
+            },
+        }
 
         report_judge_summary = self.owner._build_report_judge_summary(
             chapter_outputs=chapter_outputs,
@@ -802,6 +1156,87 @@ class ReportArtifactService:
         normalized_chapter_outputs = list(public_view.get("chapter_outputs") or chapter_outputs)
         public_markdown = str(public_view.get("public_markdown") or report_markdown)
         internal_markdown = str(public_view.get("internal_markdown") or report_markdown)
+        repair_result = self._run_public_report_repair_loop(
+            task_title=task_title,
+            task_description=task_description,
+            public_markdown=public_markdown,
+            chapter_judge_results=chapter_judge_results,
+            citation_totals=citation_totals,
+            rhetoric_totals=rhetoric_totals,
+            figure_usage=figure_usage or {},
+            judge_enabled=judge_enabled,
+        )
+        public_markdown = str(repair_result.get("markdown") or public_markdown)
+        sanitized_public_payload = self.render_service.sanitize_public_report_markdown(
+            text=public_markdown,
+            notes_map=notes_map,
+            citation_map=public_view.get("citation_map") or {},
+            bibliography_entries=public_view.get("bibliography_entries") or [],
+        )
+        sanitized_public_markdown = str(sanitized_public_payload.get("public_markdown") or public_markdown)
+        public_sanitize_changed = sanitized_public_markdown != public_markdown
+        public_markdown = sanitized_public_markdown
+        public_view["citation_map"] = sanitized_public_payload.get("citation_map") or {}
+        public_view["bibliography_entries"] = sanitized_public_payload.get("bibliography_entries") or []
+        global_judge_payload = dict(repair_result.get("global_judge") or global_judge_payload)
+        global_judge_seconds = float(global_judge_seconds or 0.0) + float(
+            repair_result.get("global_judge_seconds") or 0.0
+        )
+        report_judge_summary = self.owner._build_report_judge_summary(
+            chapter_outputs=normalized_chapter_outputs,
+            global_judge=global_judge_payload,
+            judge_enabled=judge_enabled,
+            citation_totals=citation_totals,
+            rhetoric_totals=rhetoric_totals,
+        )
+        report_judge_summary["public_report_repair"] = {
+            "enabled": bool(judge_enabled),
+            "rounds": int(repair_result.get("rounds") or 0),
+            "max_rounds": int(repair_result.get("max_rounds") or 0),
+            "final_passed": bool(repair_result.get("final_passed")),
+            "repair_exhausted": bool(repair_result.get("repair_exhausted")),
+            "unresolved_issues": list(repair_result.get("unresolved_issues") or []),
+            "final_report_published": True,
+        }
+        report_judge_summary["public_report_sanitize"] = {
+            "enabled": True,
+            "changed": bool(public_sanitize_changed),
+            "raw_card_markers_remaining": self._has_raw_card_marker(public_markdown),
+        }
+        report_judge_summary["final_public_document_passed"] = bool(repair_result.get("final_passed"))
+        report_judge_summary["document_passed"] = bool(repair_result.get("final_passed"))
+        report_judge_summary["document_passed_layered"] = bool(repair_result.get("final_passed"))
+        pipeline_total_seconds = time.perf_counter() - pipeline_start
+        timing_v1 = self.owner._build_pipeline_timing_v1(
+            chapter_outputs=normalized_chapter_outputs,
+            pipeline_total_seconds=pipeline_total_seconds,
+            global_judge_seconds=global_judge_seconds,
+        )
+        timing_legacy = {
+            "pipeline_total_seconds": timing_v1.get("pipeline", {}).get("total", 0.0),
+            "chapter_generation_seconds": timing_v1.get("pipeline", {}).get("chapter_generation", 0.0),
+            "chapter_judge_seconds": timing_v1.get("pipeline", {}).get("chapter_judge", 0.0),
+            "chapter_rewrite_seconds": timing_v1.get("pipeline", {}).get("chapter_rewrite", 0.0),
+            "chapter_rewrite_rounds": timing_v1.get("counts", {}).get("chapter_rewrite_rounds", 0),
+            "global_judge_seconds": timing_v1.get("pipeline", {}).get("global_judge", 0.0),
+        }
+        pipeline_meta["timing"] = timing_v1
+        pipeline_meta["timing_legacy"] = timing_legacy
+        pipeline_meta["judge"] = {
+            "enabled": judge_enabled,
+            "global": global_judge_payload,
+            "chapter_stats": report_judge_summary.get("chapter_stats", {}),
+        }
+        pipeline_meta["contracts"]["global_judge"] = (
+            global_judge_payload.get("contract")
+            if isinstance(global_judge_payload.get("contract"), dict)
+            else {}
+        )
+        pipeline_meta["report_repair"] = dict(report_judge_summary.get("public_report_repair") or {})
+        pipeline_meta["report_repair_history"] = list(repair_result.get("history") or [])
+        pipeline_meta["public_report_sanitize"] = dict(
+            report_judge_summary.get("public_report_sanitize") or {}
+        )
         paths = self.write_report_artifacts(
             task_title=task_title,
             task_description=task_description,

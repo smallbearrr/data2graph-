@@ -3,19 +3,31 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.llm.llm_gateway import LLMGateway
-from app.services.interpreter.report.report_json_contract import extract_json_object, parse_json_contract
+from app.services.interpreter.report.report_json_contract import (
+    ReportRepairContract,
+    extract_json_object,
+    parse_json_contract,
+)
 from app.services.interpreter.prompts.report_judge_prompt import (
     build_chapter_judge_prompt,
     build_chapter_rewrite_prompt,
+    build_global_report_repair_prompt,
     build_global_judge_prompt,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _report_debug(message: str) -> None:
+    text = f"[report-debug] {message}"
+    logger.info(text)
+    print(text, flush=True)
 
 
 class JudgeDimensionScores(BaseModel):
@@ -40,11 +52,12 @@ class _ChapterJudgeRaw(BaseModel):
 class _GlobalJudgeRaw(BaseModel):
     dimension_scores: JudgeDimensionScores
     overall_score: float = Field(ge=0.0, le=100.0)
+    document_issues: List[Dict[str, Any]] = Field(default_factory=list)
     document_level_issues: List[str] = Field(default_factory=list)
     priority_fix_order: List[str] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="ignore")
 
 
 class ChapterJudgeResult(BaseModel):
@@ -66,6 +79,7 @@ class ChapterJudgeResult(BaseModel):
 class GlobalJudgeResult(BaseModel):
     dimension_scores: JudgeDimensionScores
     overall_score: float = Field(ge=0.0, le=100.0)
+    document_issues: List[Dict[str, Any]] = Field(default_factory=list)
     document_level_issues: List[str] = Field(default_factory=list)
     priority_fix_order: List[str] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -148,12 +162,24 @@ class ReportJudgeService:
         )
 
         try:
+            started = time.perf_counter()
+            _report_debug(
+                "ReportJudge chapter start "
+                f"chapter={chapter_id} timeout={timeout_seconds} "
+                f"prompt_chars={len(prompt)}"
+            )
             raw_text = self._chat(
                 prompt=prompt,
                 temperature=0.1,
                 timeout_seconds=timeout_seconds,
             )
+            _report_debug(
+                "ReportJudge chapter done "
+                f"chapter={chapter_id} elapsed={time.perf_counter() - started:.2f}s "
+                f"raw_chars={len(str(raw_text or ''))}"
+            )
         except Exception as e:
+            _report_debug(f"ReportJudge chapter error chapter={chapter_id} error={e}")
             logger.warning("Chapter judge LLM call failed: %s", e)
             zero = JudgeDimensionScores(
                 faithfulness=0.0,
@@ -281,12 +307,23 @@ class ReportJudgeService:
         )
 
         try:
+            started = time.perf_counter()
+            _report_debug(
+                "ReportJudge global start "
+                f"timeout={timeout_seconds} prompt_chars={len(prompt)}"
+            )
             raw_text = self._chat(
                 prompt=prompt,
                 temperature=0.1,
                 timeout_seconds=timeout_seconds,
             )
+            _report_debug(
+                "ReportJudge global done "
+                f"elapsed={time.perf_counter() - started:.2f}s "
+                f"raw_chars={len(str(raw_text or ''))}"
+            )
         except Exception as e:
+            _report_debug(f"ReportJudge global error error={e}")
             logger.warning("Global judge LLM call failed: %s", e)
             zero = JudgeDimensionScores(
                 faithfulness=0.0,
@@ -297,6 +334,7 @@ class ReportJudgeService:
             return GlobalJudgeResult(
                 dimension_scores=zero,
                 overall_score=0.0,
+                document_issues=[],
                 document_level_issues=["Global judge request failed."],
                 priority_fix_order=["Retry global judge after report stabilization."],
                 confidence=0.0,
@@ -327,6 +365,7 @@ class ReportJudgeService:
             return GlobalJudgeResult(
                 dimension_scores=zero,
                 overall_score=0.0,
+                document_issues=[],
                 document_level_issues=[
                     "Global judge output does not match contract."
                     if contract_parse.status == "schema_failed"
@@ -351,6 +390,9 @@ class ReportJudgeService:
         return GlobalJudgeResult(
             dimension_scores=raw.dimension_scores,
             overall_score=float(raw.overall_score),
+            document_issues=[
+                dict(x) for x in (raw.document_issues or []) if isinstance(x, dict)
+            ],
             document_level_issues=[
                 str(x).strip() for x in (raw.document_level_issues or []) if str(x).strip()
             ],
@@ -363,3 +405,75 @@ class ReportJudgeService:
             parse_error=None,
             contract=contract_parse.as_meta(),
         )
+
+    def build_global_report_repair_patches(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        report_markdown: str,
+        global_judge: Dict[str, Any],
+        judge_issues: List[Dict[str, Any]],
+        previous_failures: List[Dict[str, Any]],
+        timeout_seconds: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        prompt = build_global_report_repair_prompt(
+            task_title=task_title,
+            task_description=task_description,
+            report_markdown=report_markdown,
+            global_judge=global_judge,
+            judge_issues=judge_issues,
+            previous_failures=previous_failures,
+        )
+        try:
+            started = time.perf_counter()
+            _report_debug(
+                "ReportJudge repair start "
+                f"timeout={timeout_seconds} prompt_chars={len(prompt)} "
+                f"issues={len(judge_issues or [])}"
+            )
+            raw_text = self._chat(
+                prompt=prompt,
+                temperature=0.1,
+                timeout_seconds=timeout_seconds,
+            )
+            _report_debug(
+                "ReportJudge repair done "
+                f"elapsed={time.perf_counter() - started:.2f}s "
+                f"raw_chars={len(str(raw_text or ''))}"
+            )
+        except Exception as e:
+            _report_debug(f"ReportJudge repair error error={e}")
+            logger.warning("Global report repair LLM call failed: %s", e)
+            return {
+                "patches": [],
+                "notes": [],
+                "status": "llm_error",
+                "parse_error": str(e),
+                "contract": {
+                    "schema": "report_repair.global.v1",
+                    "status": "llm_error",
+                    "parse_error": str(e),
+                },
+            }
+
+        contract_parse = parse_json_contract(
+            raw_text=raw_text,
+            schema_name="report_repair.global.v1",
+            model_cls=ReportRepairContract,
+        )
+        if not contract_parse.ok or contract_parse.model is None:
+            return {
+                "patches": [],
+                "notes": [],
+                "status": contract_parse.status,
+                "parse_error": str(contract_parse.parse_error or contract_parse.status),
+                "contract": contract_parse.as_meta(),
+            }
+        return {
+            "patches": [patch.model_dump() for patch in contract_parse.model.patches],
+            "notes": list(contract_parse.model.notes or []),
+            "status": "ok",
+            "parse_error": None,
+            "contract": contract_parse.as_meta(),
+        }

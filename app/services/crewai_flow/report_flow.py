@@ -29,6 +29,12 @@ from .report_stage_contracts import (
 logger = logging.getLogger(__name__)
 
 
+def _report_debug(message: str) -> None:
+    text = f"[report-debug] {message}"
+    logger.info(text)
+    print(text, flush=True)
+
+
 @dataclass
 class ReportFlowState:
     task_title: str
@@ -371,6 +377,7 @@ class ReportFlow(FlowBase):
 
         with trace_context(trace_id=getattr(self.executor, 'trace_id', None), attempt_id=chapter_attempt_id, span='report.chapter', chapter_id=chapter_id):
             try:
+                _report_debug(f"ReportFlow chapter {chapter_id} bundle start title={chapter_title!r}")
                 with timed_trace(span='report.chapter.bundle') as chapter_metrics:
                     curated_payload = await asyncio.to_thread(
                         self.executor._prepare_chapter_bundle,
@@ -379,6 +386,11 @@ class ReportFlow(FlowBase):
                     )
                 bundle_model = ChapterBundlePayload.model_validate(curated_payload or bundle)
                 bundle = bundle_model.model_dump(mode="python")
+                _report_debug(
+                    f"ReportFlow chapter {chapter_id} bundle done "
+                    f"duration_ms={chapter_metrics.get('duration_ms')} "
+                    f"selected={len(list(bundle.get('selected_evidence') or []))}"
+                )
                 events.append(
                     self._chapter_trace_event(
                         phase='chapter_bundle',
@@ -391,6 +403,7 @@ class ReportFlow(FlowBase):
                     )
                 )
 
+                _report_debug(f"ReportFlow chapter {chapter_id} figure_review start")
                 with timed_trace(span='report.chapter.figure_review') as stage_metrics:
                     reviewed_payload = await asyncio.to_thread(
                         self.executor._review_chapter_visual_candidates,
@@ -398,6 +411,12 @@ class ReportFlow(FlowBase):
                     )
                 bundle_model = ChapterBundlePayload.model_validate(reviewed_payload or bundle)
                 bundle = bundle_model.model_dump(mode="python")
+                _report_debug(
+                    f"ReportFlow chapter {chapter_id} figure_review done "
+                    f"duration_ms={stage_metrics.get('duration_ms')} "
+                    f"figures={len(list(bundle.get('figure_candidates') or []))} "
+                    f"tables={len(list(bundle.get('table_candidates') or []))}"
+                )
                 events.append(
                     self._chapter_trace_event(
                         phase='figure_review',
@@ -410,6 +429,7 @@ class ReportFlow(FlowBase):
                     )
                 )
 
+                _report_debug(f"ReportFlow chapter {chapter_id} figure_critique start")
                 with timed_trace(span='report.chapter.figure_critique') as stage_metrics:
                     critiqued_payload = await asyncio.to_thread(
                         self.executor._criticize_chapter_visual_candidates,
@@ -419,6 +439,10 @@ class ReportFlow(FlowBase):
                     )
                 bundle_model = ChapterBundlePayload.model_validate(critiqued_payload or bundle)
                 bundle = bundle_model.model_dump(mode="python")
+                _report_debug(
+                    f"ReportFlow chapter {chapter_id} figure_critique done "
+                    f"duration_ms={stage_metrics.get('duration_ms')}"
+                )
                 events.append(
                     self._chapter_trace_event(
                         phase='figure_critique',
@@ -431,6 +455,7 @@ class ReportFlow(FlowBase):
                     )
                 )
 
+                _report_debug(f"ReportFlow chapter {chapter_id} draft start")
                 with timed_trace(span='report.chapter.draft') as stage_metrics:
                     drafted = await self.chapter_draft_stage.run_async(
                         task_title=task_title,
@@ -440,6 +465,11 @@ class ReportFlow(FlowBase):
                     )
                 draft_model = ChapterDraftPayload.model_validate(drafted.get('payload') or {})
                 draft_payload = draft_model.model_dump(mode="python")
+                _report_debug(
+                    f"ReportFlow chapter {chapter_id} draft done "
+                    f"duration_ms={stage_metrics.get('duration_ms')} "
+                    f"chars={len(str(draft_payload.get('content_markdown') or ''))}"
+                )
                 events.append(
                     self._chapter_trace_event(
                         phase='chapter_draft',
@@ -450,6 +480,7 @@ class ReportFlow(FlowBase):
                     )
                 )
 
+                _report_debug(f"ReportFlow chapter {chapter_id} finalize start")
                 with timed_trace(span='report.chapter.finalize') as stage_metrics:
                     finalized_payload = await asyncio.to_thread(
                         self.executor._finalize_report_chapter_candidate,
@@ -465,6 +496,12 @@ class ReportFlow(FlowBase):
                     bind_trace({'chapter_id': chapter_id, 'attempt_id': chapter_attempt_id}),
                 )
                 output_model = FinalChapterPayload.model_validate(finalized_payload)
+                _report_debug(
+                    f"ReportFlow chapter {chapter_id} finalize done "
+                    f"duration_ms={stage_metrics.get('duration_ms')} "
+                    f"judge_passed={bool(finalized_payload.get('judge_passed'))} "
+                    f"rewrite_rounds={int(dict(finalized_payload.get('timing') or {}).get('rewrite_rounds') or 0)}"
+                )
                 events.append(
                     self._chapter_trace_event(
                         phase='judge_rewrite',
@@ -734,6 +771,10 @@ class ReportFlow(FlowBase):
         started = time.perf_counter()
         profile = dict(style_profile or self.executor._get_report_style_profile())
         continue_payload = dict(continue_options or {})
+        _report_debug(
+            f"ReportFlow start task={task_title!r} "
+            f"continue={bool(continue_payload.get('enabled'))}"
+        )
         self._state = ReportFlowState(
             task_title=task_title,
             task_description=task_description,
@@ -744,24 +785,34 @@ class ReportFlow(FlowBase):
         )
         try:
             if continue_payload.get("enabled"):
+                _report_debug("ReportFlow continue_run start")
                 self.state.flow_phase = "continue_run"
                 result = self._run_continue_pipeline(started=started)
                 self.state.render_payload = dict(result or {})
                 self.state.judge_summary = dict((result or {}).get("report_judge") or {})
                 self.state.flow_phase = "completed"
                 self.state.pipeline_seconds = time.perf_counter() - started
+                _report_debug(
+                    f"ReportFlow continue_run done elapsed={self.state.pipeline_seconds:.2f}s"
+                )
                 return {
                     "result": result,
                     "flow_state": self.state.to_meta(),
                 }
 
             self.state.flow_phase = "research"
+            _report_debug("ReportFlow research start")
             with timed_trace(span="report.research") as stage_metrics:
                 research_payload = self.executor._run_report_deep_research(
                     task_title=task_title,
                     task_description=task_description,
                 )
             self.state.research_payload = ResearchStagePayload.model_validate(research_payload or {})
+            _report_debug(
+                "ReportFlow research done "
+                f"duration_ms={stage_metrics.get('duration_ms')} "
+                f"skipped={getattr(self.state.research_payload, 'skipped', None)}"
+            )
             self.state.record_event(
                 stage_name="ResearchPrepStage",
                 phase="research",
@@ -773,8 +824,10 @@ class ReportFlow(FlowBase):
                 ),
             )
 
+            _report_debug("ReportFlow collect_evidence start")
             evidence_cards, notes_map = self.executor._collect_report_evidence()
             self.state.evidence_count = len(evidence_cards or [])
+            _report_debug(f"ReportFlow collect_evidence done count={self.state.evidence_count}")
             if not evidence_cards:
                 logger.info("ReportFlow skipped structured pipeline because no evidence cards were available.")
                 self.state.flow_phase = "no_evidence"
@@ -787,6 +840,7 @@ class ReportFlow(FlowBase):
             )
 
             self.state.flow_phase = "outline"
+            _report_debug("ReportFlow outline start")
             with timed_trace(span="report.outline") as stage_metrics:
                 outline_result = self.outline_stage.run(
                     task_title=task_title,
@@ -805,8 +859,14 @@ class ReportFlow(FlowBase):
             )
             outline_model = OutlineStagePayload.model_validate(outline_result.get("payload") or {})
             outline = outline_model.model_dump(mode="python")
+            _report_debug(
+                "ReportFlow outline done "
+                f"duration_ms={stage_metrics.get('duration_ms')} "
+                f"chapters={len(list(outline.get('chapters') or []))}"
+            )
 
             self.state.flow_phase = "outline_review"
+            _report_debug("ReportFlow outline_review start")
             with timed_trace(span="report.outline_review") as stage_metrics:
                 reviewed_outline_payload = self.executor._review_report_outline_payload(
                     outline_payload=outline,
@@ -827,6 +887,10 @@ class ReportFlow(FlowBase):
             outline = reviewed_outline.model_dump(mode="python")
             self.state.outline_payload = reviewed_outline
             chapters = list(outline.get("chapters") or [])
+            _report_debug(
+                "ReportFlow outline_review done "
+                f"duration_ms={stage_metrics.get('duration_ms')} chapters={len(chapters)}"
+            )
             if not chapters:
                 logger.info("ReportFlow produced no chapters; structured report generation will be skipped.")
                 self.state.flow_phase = "no_chapters"
@@ -834,6 +898,10 @@ class ReportFlow(FlowBase):
                 return None
 
             self.state.flow_phase = "chapter_parallel"
+            _report_debug(
+                f"ReportFlow chapter_parallel start chapters={len(chapters)} "
+                f"concurrency={self.chapter_concurrency}"
+            )
             chapter_results = asyncio.run(
                 self._run_parallel_chapter_pipelines(
                     task_title=task_title,
@@ -863,7 +931,12 @@ class ReportFlow(FlowBase):
             self.state.chapter_outputs = chapter_outputs_models
 
             chapter_outputs = [output.model_dump(mode="python") for output in chapter_outputs_models]
+            _report_debug(
+                "ReportFlow chapter_parallel done "
+                f"outputs={len(chapter_outputs)} errors={len(self.state.errors)}"
+            )
 
+            _report_debug("ReportFlow postprocess start")
             chapter_outputs, dedupe_audit = self.executor._prune_methods_overlap_with_results(
                 chapter_outputs=chapter_outputs
             )
@@ -883,6 +956,11 @@ class ReportFlow(FlowBase):
             except Exception as exc:
                 logger.warning("ReportFlow chapter composite figure build failed: %s", exc)
                 composite_meta = {"enabled": False, "status": "error", "error": str(exc), "chapters": []}
+            _report_debug(
+                "ReportFlow postprocess done "
+                f"composite_status={composite_meta.get('status')} "
+                f"chapter_outputs={len(chapter_outputs)}"
+            )
             self.state.chapter_outputs = [
                 FinalChapterPayload.model_validate(output)
                 for output in chapter_outputs
@@ -901,13 +979,19 @@ class ReportFlow(FlowBase):
             )
 
             self.state.flow_phase = "render"
+            _report_debug("ReportFlow render start")
             report_markdown, references, appendix_figures, figure_usage = self.executor._assemble_report_draft(
                 report_title=str(outline.get("title", "")).strip() or task_title,
                 chapter_outputs=chapter_outputs,
                 reproducibility_section=reproducibility_section,
             )
+            _report_debug(
+                "ReportFlow render done "
+                f"markdown_chars={len(report_markdown or '')} references={len(references or [])}"
+            )
 
             flow_meta = self.state.to_meta()
+            _report_debug("ReportFlow finalize_artifacts start")
             result = self.executor._finalize_report_pipeline_outputs(
                 task_title=task_title,
                 task_description=task_description,
@@ -929,6 +1013,11 @@ class ReportFlow(FlowBase):
             self.state.judge_summary = dict((result or {}).get("report_judge") or {})
             self.state.flow_phase = "completed"
             self.state.pipeline_seconds = time.perf_counter() - started
+            _report_debug(
+                "ReportFlow finalize_artifacts done "
+                f"elapsed={self.state.pipeline_seconds:.2f}s "
+                f"report_md={dict(result or {}).get('report_md_path')}"
+            )
             final_flow_meta = self.state.to_meta()
             if isinstance(result, dict):
                 pipeline_meta = result.get("pipeline_meta")

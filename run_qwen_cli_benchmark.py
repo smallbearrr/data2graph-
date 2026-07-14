@@ -76,6 +76,15 @@ def find_report_path(output_dir: Path) -> Path | None:
         output_dir / "report" / "report.md",
         output_dir / "analysis_report.md",
     ]
+    candidates.extend(sorted(output_dir.glob("analysis_report_plan*.md")))
+    return next((path for path in candidates if path.exists()), None)
+
+
+def find_public_report_path(output_dir: Path) -> Path | None:
+    candidates = [
+        output_dir / "report.md",
+        output_dir / "report" / "report.md",
+    ]
     return next((path for path in candidates if path.exists()), None)
 
 
@@ -91,6 +100,9 @@ def build_agent_env(interpreter_type: str, output_dir: Path) -> dict[str, str]:
     env["LLM_PROVIDER"] = "qwen"
     env["ANALYSIS_EXECUTOR_BACKEND"] = interpreter_type
     env["FIGURE_VISUAL_AUDIT_ENABLED"] = "1"
+    env["PLAN_EXECUTOR_EVIDENCE_PERSIST_ENABLED"] = "true"
+    env["PLAN_EXECUTOR_SKIP_LLM_COMPRESSION"] = "true"
+    env["REPORT_PAPER_RESEARCH_ENABLED"] = "true"
     env.setdefault("OTEL_SDK_DISABLED", "true")
     env.setdefault("CREWAI_TRACING_ENABLED", "false")
     env.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
@@ -121,13 +133,15 @@ def run_one(dataset: str, *, force: bool, timeout_sec: int, interpreter_type: st
     if not data_dir.exists():
         return {"dataset": dataset, "success": False, "status": "missing_data", "data_dir": str(data_dir)}
 
-    existing_report_before = find_report_path(output_dir)
-    if existing_report_before and not force:
+    public_report_before = find_public_report_path(output_dir)
+    if public_report_before and not force:
         return {
             "dataset": dataset,
             "success": True,
             "status": "skipped_existing",
-            "report": str(existing_report_before),
+            "report": str(public_report_before),
+            "public_report": str(public_report_before),
+            "has_public_report": True,
             "png_count": len(list(output_dir.glob("**/*.png"))),
             "visual_repair_history_count": len(list(output_dir.glob("visual_audit_repair_history/**/repair_history.json"))),
         }
@@ -173,16 +187,19 @@ def run_one(dataset: str, *, force: bool, timeout_sec: int, interpreter_type: st
     err_path.write_text(str(completed.stderr or ""), encoding="utf-8")
 
     existing_report = find_report_path(output_dir)
+    public_report = find_public_report_path(output_dir)
     png_count = len(list(output_dir.glob("**/*.png")))
     repair_history_count = len(list(output_dir.glob("visual_audit_repair_history/**/repair_history.json")))
-    success = completed.returncode == 0 and existing_report is not None
+    success = completed.returncode == 0 and public_report is not None
     return {
         "dataset": dataset,
         "success": success,
-        "status": status if success else ("missing_report" if status == "ok" else status),
+        "status": status if success else ("missing_public_report" if status == "ok" else status),
         "duration_seconds": duration,
         "return_code": int(completed.returncode),
         "report": str(existing_report) if existing_report else "",
+        "public_report": str(public_report) if public_report else "",
+        "has_public_report": public_report is not None,
         "png_count": png_count,
         "visual_repair_history_count": repair_history_count,
         "output_dir": str(output_dir),

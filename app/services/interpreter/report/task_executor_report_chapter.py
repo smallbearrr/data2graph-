@@ -15,6 +15,7 @@ from app.services.interpreter.report.report_json_contract import (
     ReportChapterRewriteContract,
     parse_json_contract,
 )
+from app.services.interpreter.report.report_rounds import parse_report_round_limit
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult, TaskType
 
 logger = logging.getLogger(__name__)
@@ -1081,8 +1082,11 @@ class TaskExecutorReportChapterMixin:
             goals_text = "- Summarize key evidence and conclusions for this chapter."
 
         judge_enabled = self._read_bool_env("REPORT_JUDGE_ENABLED", default=True)
-        max_rewrite_rounds = self._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 4
-        max_rewrite_rounds = max(0, min(max_rewrite_rounds, 5))
+        max_rewrite_rounds = parse_report_round_limit(
+            os.getenv("REPORT_JUDGE_MAX_REWRITE_ROUNDS"),
+            default=4,
+            maximum=5,
+        )
 
         language_rule = {
             "en": "Write in English only.",

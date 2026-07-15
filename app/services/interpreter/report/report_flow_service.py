@@ -5,12 +5,13 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from app.services.interpreter.protocols import ReportFlowOwner
 
 logger = logging.getLogger(__name__)
 
 
 class ReportFlowService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportFlowOwner) -> None:
         self.owner = owner
 
     @staticmethod

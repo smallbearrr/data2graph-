@@ -9,13 +9,24 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.services.interpreter.protocols import (
+    ReportArtifactOwner,
+    ReportFlowServiceLike,
+    ReportRenderServiceLike,
+)
 from app.services.interpreter.report.report_rounds import parse_report_round_limit
 
 logger = logging.getLogger(__name__)
 
 
 class ReportArtifactService:
-    def __init__(self, owner: Any, *, flow_service: Any, render_service: Any) -> None:
+    def __init__(
+        self,
+        owner: ReportArtifactOwner,
+        *,
+        flow_service: ReportFlowServiceLike,
+        render_service: ReportRenderServiceLike,
+    ) -> None:
         self.owner = owner
         self.flow_service = flow_service
         self.render_service = render_service

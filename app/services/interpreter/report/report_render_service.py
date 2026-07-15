@@ -6,12 +6,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 import logging
+from app.services.interpreter.protocols import ReportRenderOwner
 
 logger = logging.getLogger(__name__)
 
 
 class ReportRenderService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportRenderOwner) -> None:
         self.owner = owner
 
     @staticmethod

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from app.services.observability import bind_trace, cache_metrics, new_attempt_id, trace_context
 
+from app.services.interpreter.protocols import PlanNodeExecutionOwner
 from app.services.interpreter.execution.plan_execute_models import NodeExecutionRecord, NodeExecutionStatus
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult
 
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class PlanNodeExecutionService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: PlanNodeExecutionOwner) -> None:
         self.owner = owner
 
     @staticmethod

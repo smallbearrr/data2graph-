@@ -17,6 +17,11 @@ from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.metadata import FileMetadata
 from app.services.interpreter.report.report_judge import ReportJudgeService
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult, TaskType
+from app.services.interpreter.protocols import (
+    InfoGatheringOwner,
+    NodeExecutionOwner,
+    ReportExecutionOwner,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +166,7 @@ def initialize_execution_runtime(context: ExecutionContextState) -> ExecutionRun
 
 
 class InfoGatheringService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: InfoGatheringOwner) -> None:
         self.owner = owner
 
     def _semantic_query(self, *, task_title: str, task_description: str, subtask_results: str = '') -> str:
@@ -335,7 +340,7 @@ class InfoGatheringService:
 
 class ReportExecutionService:
 
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportExecutionOwner) -> None:
         self.owner = owner
 
     def execute(self, *, task_title: str, task_description: str, subtask_results: str = '', gathered_info: str = '', execution_profile: Optional[Dict[str, Any]] = None) -> TaskExecutionResult:
@@ -349,7 +354,7 @@ class ReportExecutionService:
 
 
 class NodeExecutionService:
-    def __init__(self, owner: Any, *, info_gathering_service: InfoGatheringService, report_execution_service: ReportExecutionService) -> None:
+    def __init__(self, owner: NodeExecutionOwner, *, info_gathering_service: InfoGatheringService, report_execution_service: ReportExecutionService) -> None:
         self.owner = owner
         self.info_gathering_service = info_gathering_service
         self.report_execution_service = report_execution_service

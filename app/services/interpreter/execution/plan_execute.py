@@ -14,6 +14,7 @@ import copy
 import asyncio
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Set
@@ -114,36 +115,10 @@ class PlanExecutorInterpreter:
         self.dag: DAG = simplifier.tree_to_dag(self.tree)
         try:
             # Prefer dependency-based order if dependencies exist
-            dep_edges = []
-            for nid, node in self.tree.nodes.items():
-                for dep_id in (node.dependencies or []):
-                    dep_edges.append((dep_id, nid))
-
-            if dep_edges:
-                # Kahn topological sort over dependency edges (dep -> node)
-                nodes = sorted(self.tree.nodes.keys())
-                indeg = {n: 0 for n in nodes}
-                adj = {n: [] for n in nodes}
-                for dep_id, nid in dep_edges:
-                    if dep_id in indeg and nid in indeg:
-                        adj[dep_id].append(nid)
-                        indeg[nid] += 1
-
-                queue = [n for n in nodes if indeg[n] == 0]
-                order = []
-                while queue:
-                    current = queue.pop(0)
-                    order.append(current)
-                    for nxt in adj[current]:
-                        indeg[nxt] -= 1
-                        if indeg[nxt] == 0:
-                            queue.append(nxt)
-
-                if len(order) == len(nodes):
-                    self._topo_order = order
-                    logger.info(f"Dependency order (deps->tasks): {self._topo_order}")
-                else:
-                    raise ValueError("cycle in dependency graph")
+            dependency_order = self._dependency_topo_order(self.tree.nodes)
+            if dependency_order is not None:
+                self._topo_order = dependency_order
+                logger.info(f"Dependency order (deps->tasks): {self._topo_order}")
             else:
                 # Fall back to reverse DAG order (leaves -> root)
                 self._topo_order = self.dag.topological_sort(reverse=True)
@@ -225,6 +200,42 @@ class PlanExecutorInterpreter:
             debug_log=self._report_debug,
         )
         self.node_execution_service = PlanNodeExecutionService(self)
+
+    @staticmethod
+    def _dependency_topo_order(nodes: Dict[int, Any]) -> Optional[List[int]]:
+        """Kahn topological sort over node dependencies (dep -> node).
+
+        Returns None when no node declares dependencies; raises ValueError on
+        a dependency cycle.
+        """
+        dep_edges = []
+        for nid, node in nodes.items():
+            for dep_id in (getattr(node, "dependencies", None) or []):
+                dep_edges.append((dep_id, nid))
+        if not dep_edges:
+            return None
+
+        node_ids = sorted(nodes.keys())
+        indeg = {n: 0 for n in node_ids}
+        adj: Dict[int, List[int]] = {n: [] for n in node_ids}
+        for dep_id, nid in dep_edges:
+            if dep_id in indeg and nid in indeg:
+                adj[dep_id].append(nid)
+                indeg[nid] += 1
+
+        queue = deque(n for n in node_ids if indeg[n] == 0)
+        order: List[int] = []
+        while queue:
+            current = queue.popleft()
+            order.append(current)
+            for nxt in adj[current]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    queue.append(nxt)
+
+        if len(order) != len(node_ids):
+            raise ValueError("cycle in dependency graph")
+        return order
 
     @staticmethod
     def _calc_duration_seconds(started_at: Optional[str], completed_at: Optional[str]) -> Optional[float]:
@@ -2073,11 +2084,9 @@ class PlanExecutorInterpreter:
 
     def _analysis_layer_concurrency(self) -> int:
         configured = max(1, int(get_executor_settings().dag_concurrency))
-        backend = ""
-        try:
-            backend = str(self.task_executor._resolve_code_executor_backend() or "").strip().lower()
-        except Exception:
-            backend = ""
+        # Read the backend resolved at TaskExecutor init; calling the private
+        # resolver again would re-run its acpx_agent_name side effect.
+        backend = str(getattr(self.task_executor, "code_executor_backend", "") or "").strip().lower()
         if backend != "acpx":
             return configured
         raw = str(os.getenv("PLAN_EXECUTOR_ACPX_CONCURRENCY", "") or "").strip()

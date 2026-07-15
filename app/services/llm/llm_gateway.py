@@ -136,8 +136,8 @@ class LLMGateway(LLMProvider):
                     return _warn_if_empty(_normalize_message_content(choice.message.content), 'choices[0].message.content')
                 if hasattr(choice, 'text'):
                     return _warn_if_empty(str(choice.text), 'choices[0].text')
-        except Exception:
-            pass
+        except (AttributeError, IndexError, TypeError) as exc:
+            logger.debug('LLM response object-shape extraction failed, trying dict shapes: %s', exc)
         if isinstance(response, dict):
             if 'content' in response:
                 return _warn_if_empty(_normalize_message_content(response['content']), 'dict.content')

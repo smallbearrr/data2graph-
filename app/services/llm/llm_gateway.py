@@ -14,6 +14,7 @@ from urllib import error, request
 
 from app.config.runtime import get_runtime_config
 from app.services.observability import bind_trace, cache_metrics, summarize_usage
+from app.utils.async_utils import run_coro_blocking
 
 from ...interfaces import LLMProvider
 from ..foundation.settings import get_settings
@@ -171,11 +172,7 @@ class LLMGateway(LLMProvider):
 
     @staticmethod
     def _run_coro_sync(coro: Any, *, operation: str) -> Any:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(coro)
-        raise RuntimeError(f'{operation} cannot be used inside an active event loop. Use the async API instead.')
+        return run_coro_blocking(coro, operation=operation)
 
     def _build_payload(self, *, prompt: Optional[str], model: Optional[str], messages: Optional[List[Dict[str, Any]]], kwargs: Dict[str, Any]) -> Dict[str, Any]:
         payload_messages = messages or [{'role': 'user', 'content': [{'type': 'text', 'text': str(prompt or '')}]}]

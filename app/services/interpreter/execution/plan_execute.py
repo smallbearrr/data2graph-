@@ -11,10 +11,10 @@ import logging
 import re
 import csv
 import copy
-import asyncio
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Set
@@ -2136,34 +2136,38 @@ class PlanExecutorInterpreter:
                 pass
         return 1
 
-    async def _run_layer_nodes(self, node_ids: List[int]) -> Dict[int, bool]:
+    def _run_layer_nodes(self, node_ids: List[int]) -> Dict[int, bool]:
+        """Execute one layer's nodes on a bounded thread pool.
+
+        Plain threads instead of asyncio: the per-node work is synchronous, and
+        the previous asyncio.run() wrapper crashed when called from within an
+        already-running event loop (P0-5).
+        """
         max_concurrency = self._analysis_layer_concurrency()
-        semaphore = asyncio.Semaphore(max_concurrency)
 
-        async def _run_one(node_id: int) -> tuple[int, bool]:
-            async with semaphore:
-                if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
-                    return node_id, False
-                try:
-                    await asyncio.to_thread(
-                        self._execute_single_node,
-                        int(node_id),
-                        force_task_type_override=TaskType.ANALYSIS.value,
-                    )
-                    return node_id, True
-                except Exception:
-                    logger.exception(
-                        "Layered analysis node failed with unhandled exception: plan_id=%s node_id=%s",
-                        self.plan_id,
-                        node_id,
-                    )
-                    self._mark_node_execution_failure(
-                        int(node_id),
-                        error_message="Unhandled exception during layered analysis execution.",
-                    )
-                    return node_id, True
+        def _run_one(node_id: int) -> tuple[int, bool]:
+            if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
+                return node_id, False
+            try:
+                self._execute_single_node(
+                    int(node_id),
+                    force_task_type_override=TaskType.ANALYSIS.value,
+                )
+                return node_id, True
+            except Exception:
+                logger.exception(
+                    "Layered analysis node failed with unhandled exception: plan_id=%s node_id=%s",
+                    self.plan_id,
+                    node_id,
+                )
+                self._mark_node_execution_failure(
+                    int(node_id),
+                    error_message="Unhandled exception during layered analysis execution.",
+                )
+                return node_id, True
 
-        results = await asyncio.gather(*[_run_one(int(node_id)) for node_id in node_ids])
+        with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
+            results = list(pool.map(_run_one, [int(node_id) for node_id in node_ids]))
         return {node_id: progress for node_id, progress in results}
 
     def _finalize_plan_execution_result(
@@ -2242,7 +2246,7 @@ class PlanExecutorInterpreter:
                     self.plan_id,
                     len(pending_ids),
                 )
-                asyncio.run(self._run_layer_nodes(pending_ids))
+                self._run_layer_nodes(pending_ids)
                 layer_failed = any(self._get_node_status(int(node_id)) == NodeExecutionStatus.FAILED for node_id in pending_ids)
 
             if layer_failed:

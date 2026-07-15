@@ -28,7 +28,6 @@ class ExecutionContextState:
     data_filenames: List[str]
     output_dir: str
     metadata_description: str
-    readme_path_hints: str
     readme_file_path: Optional[Path]
     metadata_list: List[FileMetadata]
     image_descriptions: Dict[str, str]
@@ -86,7 +85,6 @@ class ExecutionContextBuilder:
         resolved_output_dir = str(Path(self.output_dir).resolve()) if self.output_dir else resolved_data_dir
 
         metadata_description = ''
-        readme_path_hints = ''
         readme_file_path: Optional[Path] = None
         try:
             candidates = self.readme_filenames or ['README.md', 'README.txt', 'README.rst', 'README']
@@ -124,7 +122,6 @@ class ExecutionContextBuilder:
             data_filenames=data_filenames,
             output_dir=resolved_output_dir,
             metadata_description=metadata_description,
-            readme_path_hints=readme_path_hints,
             readme_file_path=readme_file_path,
             metadata_list=metadata_list,
             image_descriptions=image_descriptions,
@@ -359,6 +356,8 @@ class NodeExecutionService:
 
     def execute(self, *, task_title: str, task_description: str, subtask_results: str = '', force_task_type: Optional[str] = None, skip_info_gathering: bool = False, is_visualization: bool = False, execution_profile: Optional[Dict[str, Any]] = None) -> TaskExecutionResult:
         logger.info('Start task execution: %s', task_title)
+        # One-time LLM/network bootstrap deferred out of TaskExecutor.__init__ (P1-5).
+        self.owner.prepare()
         profile = execution_profile if isinstance(execution_profile, dict) else {}
         forced_task_type_enum: Optional[TaskType] = None
         if force_task_type:

@@ -3,6 +3,7 @@
 import logging
 import os
 import json
+import threading
 from typing import Optional, List, Dict, Any, Tuple
 
 from app.services.llm.llm_gateway import LLMGateway
@@ -81,7 +82,6 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         self.data_filenames = context.data_filenames
         self.output_dir = context.output_dir
         self.metadata_description = context.metadata_description
-        self.readme_path_hints = context.readme_path_hints
         self.readme_file_path = context.readme_file_path
         self.metadata_list = context.metadata_list
         self.image_descriptions = context.image_descriptions
@@ -104,10 +104,12 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             self.code_model or self.non_code_model or self.llm_gateway.model,
         )
         self._data_fingerprint = self._build_data_fingerprint()
-        if self.metadata_description:
-            self.readme_path_hints = self._extract_readme_path_hints_llm(self.metadata_description)
-        self._bootstrap_readme_glossary_card()
-        self._bootstrap_local_index_cards()
+        # LLM-backed bootstrap work (README hint extraction, glossary/index
+        # evidence cards) is deferred to prepare() / first property access so
+        # constructing a TaskExecutor performs no network calls (P1-5).
+        self._readme_path_hints_cache: Optional[str] = None
+        self._prepared = False
+        self._prepare_lock = threading.Lock()
         self.code_generator = None
         self.code_executor_backend = self._resolve_code_executor_backend()
         self.acpx_agent_name = getattr(self, "acpx_agent_name", None)
@@ -131,6 +133,28 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             self.data_dir,
             self.output_dir,
         )
+
+    @property
+    def readme_path_hints(self) -> str:
+        """Path/file hints extracted from the README (lazy; first access may call the LLM)."""
+        if self._readme_path_hints_cache is None:
+            self._readme_path_hints_cache = (
+                self._extract_readme_path_hints_llm(self.metadata_description)
+                if self.metadata_description
+                else ""
+            )
+        return self._readme_path_hints_cache
+
+    def prepare(self) -> None:
+        """Idempotent one-time bootstrap (may call the LLM); safe from worker threads."""
+        if self._prepared:
+            return
+        with self._prepare_lock:
+            if self._prepared:
+                return
+            self._bootstrap_readme_glossary_card()
+            self._bootstrap_local_index_cards()
+            self._prepared = True
 
     def _format_datasets_summary(self) -> str:
         """Format a concise summary for all discovered datasets."""

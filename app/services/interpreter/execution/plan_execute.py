@@ -686,11 +686,10 @@ class PlanExecutorInterpreter:
         text = str(value)
         if len(text) <= max_chars:
             return text
-        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
-            return text
-        summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
-        if summarized is not None:
-            return summarized
+        if not self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+            summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
+            if summarized is not None:
+                return summarized
         return self._truncate_text(text, max_chars=max_chars)
 
     def _is_final_task_node(self, node_id: int) -> bool:

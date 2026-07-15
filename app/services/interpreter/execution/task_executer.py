@@ -44,6 +44,7 @@ from app.services.interpreter.prompts.task_executer import (
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.utils.env_utils import read_bool_env
+from app.utils.text_utils import truncate_text
 from app.services.interpreter.research.deep_research_agent import DeepResearchAgent
 from pathlib import Path
 
@@ -399,12 +400,11 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             return ""
         if len(text) <= max_chars:
             return text
-        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
-            return text
-        summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
-        if summarized is not None:
-            return summarized
-        return text[:max_chars].rstrip() + "..."
+        if not self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+            summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
+            if summarized is not None:
+                return summarized
+        return truncate_text(text, max_chars)
 
     @staticmethod
     def _hard_truncate_text(text: Any, *, max_chars: int) -> str:

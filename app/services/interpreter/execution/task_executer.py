@@ -1,13 +1,9 @@
 """Task execution orchestration for analysis and report workflows."""
 
 import logging
-from dataclasses import dataclass
 import os
-import re
 import json
 import hashlib
-import shutil
-import subprocess
 from typing import Optional, List, Dict, Callable, Any, Tuple, Set
 
 from app.services.llm.llm_gateway import LLMGateway
@@ -49,19 +45,6 @@ from app.services.interpreter.research.deep_research_agent import DeepResearchAg
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class OpenCodeModelCandidate:
-    provider_id: str
-    model_id: str
-    source: str = ""
-
-    @property
-    def key(self) -> str:
-        provider = str(self.provider_id or "").strip()
-        model = str(self.model_id or "").strip()
-        return f"{provider}/{model}" if provider and model else model
 
 
 class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorCrewAICodingMixin):
@@ -145,183 +128,6 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             self.data_dir,
             self.output_dir,
         )
-
-    @staticmethod
-    def _normalize_opencode_model_hint(value: Optional[str]) -> Optional[str]:
-        raw = str(value or "").strip()
-        if not raw:
-            return None
-        if "/" in raw:
-            _, raw = raw.split("/", 1)
-        normalized = raw.strip()
-        return normalized or None
-
-    def _preferred_opencode_model_hint(self, requested_model: Optional[str]) -> Optional[str]:
-        for candidate in (
-            requested_model,
-            getattr(self, "code_model", None),
-            getattr(self, "non_code_model", None),
-            os.getenv("OPENCODE_MODEL"),
-        ):
-            normalized = self._normalize_opencode_model_hint(candidate)
-            if normalized:
-                return normalized
-        return None
-
-    @staticmethod
-    def _build_opencode_candidate_list(
-        *,
-        providers_info: Optional[Dict[str, Any]],
-        requested_model: Optional[str],
-    ) -> List[OpenCodeModelCandidate]:
-        info = providers_info if isinstance(providers_info, dict) else {}
-        providers = info.get("providers") if isinstance(info.get("providers"), list) else []
-        default_map = info.get("default") if isinstance(info.get("default"), dict) else {}
-        requested_key = str(requested_model or "").strip()
-        requested_model_id = requested_key.split("/", 1)[-1].strip() if requested_key else ""
-        requested_provider_id = requested_key.split("/", 1)[0].strip() if "/" in requested_key else ""
-
-        ordered: List[OpenCodeModelCandidate] = []
-        seen: Set[str] = set()
-
-        def _append(provider_id: str, model_id: str, *, source: str) -> None:
-            provider_text = str(provider_id or "").strip()
-            model_text = str(model_id or "").strip()
-            if not provider_text or not model_text:
-                return
-            key = f"{provider_text}/{model_text}"
-            if key in seen:
-                return
-            seen.add(key)
-            ordered.append(
-                OpenCodeModelCandidate(
-                    provider_id=provider_text,
-                    model_id=model_text,
-                    source=source,
-                )
-            )
-
-        provider_models: Dict[str, List[str]] = {}
-        for provider in providers:
-            if not isinstance(provider, dict):
-                continue
-            provider_id = str(provider.get("id") or "").strip()
-            if not provider_id:
-                continue
-            models_obj = provider.get("models")
-            models: List[str] = []
-            if isinstance(models_obj, dict):
-                for model_id, model_meta in models_obj.items():
-                    if isinstance(model_meta, dict):
-                        status = str(model_meta.get("status") or "active").strip().lower()
-                        if status and status not in {"active", "available", "ready"}:
-                            continue
-                    model_text = str(model_id or "").strip()
-                    if model_text:
-                        models.append(model_text)
-            elif isinstance(models_obj, list):
-                for model_meta in models_obj:
-                    if not isinstance(model_meta, dict):
-                        continue
-                    status = str(model_meta.get("status") or "active").strip().lower()
-                    if status and status not in {"active", "available", "ready"}:
-                        continue
-                    model_text = str(
-                        model_meta.get("id")
-                        or model_meta.get("name")
-                        or model_meta.get("model")
-                        or ""
-                    ).strip()
-                    if model_text:
-                        models.append(model_text)
-            provider_models[provider_id] = models
-
-        if requested_model_id:
-            for provider_id, models in provider_models.items():
-                if requested_provider_id and provider_id != requested_provider_id:
-                    continue
-                if requested_model_id in models:
-                    _append(provider_id, requested_model_id, source="matched_hint")
-
-        default_opencode_model = str(default_map.get("opencode") or "").strip()
-        if default_opencode_model:
-            _append("opencode", default_opencode_model, source="serve_default")
-
-        for model_id in provider_models.get("opencode", []):
-            _append("opencode", model_id, source="catalog")
-
-        for provider_id, models in provider_models.items():
-            if provider_id == "opencode":
-                continue
-            for model_id in models:
-                _append(provider_id, model_id, source="catalog")
-
-        return ordered
-
-    def _resolve_opencode_provider_model_candidates(
-        self,
-        requested_model: Optional[str],
-    ) -> List[OpenCodeModelCandidate]:
-        providers_info = self._opencode_http(
-            method="GET",
-            path="/providers",
-            timeout_sec=self._opencode_timeout_sec(),
-        )
-        return self._build_opencode_candidate_list(
-            providers_info=providers_info if isinstance(providers_info, dict) else {},
-            requested_model=self._preferred_opencode_model_hint(requested_model),
-        )
-
-    def _chat_via_opencode_serve(self, prompt: str, requested_model: Optional[str]) -> str:
-        self._ensure_opencode_serve()
-        timeout_sec = self._opencode_timeout_sec()
-        requested_hint = self._preferred_opencode_model_hint(requested_model)
-        candidates = list(self._resolve_opencode_provider_model_candidates(requested_hint))
-        tried_keys: List[str] = []
-
-        for candidate in candidates:
-            tried_keys.append(candidate.key)
-            session = self._opencode_http(
-                method="POST",
-                path="/session",
-                payload={
-                    "cwd": self._opencode_directory(),
-                    "provider_id": candidate.provider_id,
-                    "model_id": candidate.model_id,
-                },
-                timeout_sec=timeout_sec,
-            )
-            session_id = str((session or {}).get("id") or "").strip()
-            if not session_id:
-                continue
-            response = self._opencode_http(
-                method="POST",
-                path=f"/session/{session_id}/message",
-                payload={"role": "user", "content": prompt},
-                timeout_sec=timeout_sec,
-            )
-            parts = response.get("parts") if isinstance(response, dict) else []
-            for part in parts if isinstance(parts, list) else []:
-                if not isinstance(part, dict):
-                    continue
-                if str(part.get("type") or "").strip().lower() != "text":
-                    continue
-                text = str(part.get("text") or "").strip()
-                if not text:
-                    continue
-                self._opencode_last_trace = {
-                    "provider_id": candidate.provider_id,
-                    "model_id": candidate.model_id,
-                    "requested_model": requested_hint,
-                    "provider_candidates_tried": tried_keys,
-                }
-                return text
-
-        self._opencode_last_trace = {
-            "requested_model": requested_hint,
-            "provider_candidates_tried": tried_keys,
-        }
-        raise RuntimeError("OpenCode serve did not return a text response from any candidate model.")
 
     def _format_datasets_summary(self) -> str:
         """Format a concise summary for all discovered datasets."""

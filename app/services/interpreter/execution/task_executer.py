@@ -3,8 +3,7 @@
 import logging
 import os
 import json
-import hashlib
-from typing import Optional, List, Dict, Callable, Any, Tuple, Set
+from typing import Optional, List, Dict, Any, Tuple
 
 from app.services.llm.llm_gateway import LLMGateway
 from app.config.executor_config import get_executor_settings
@@ -39,8 +38,9 @@ from app.services.interpreter.prompts.task_executer import (
 )
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
-from app.utils.env_utils import read_bool_env
-from app.utils.text_utils import truncate_text
+from app.utils.env_utils import read_bool_env, read_positive_int_env
+from app.utils.llm_text_compressor import LLMTextCompressor
+from app.utils.text_utils import truncate_text, uniq_str_list
 from app.services.interpreter.research.deep_research_agent import DeepResearchAgent
 from pathlib import Path
 
@@ -88,7 +88,10 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         self.code_model = context.code_model
         self.llm_gateway = context.llm_gateway
         self.llm_service = runtime_services.llm_service
-        self._text_summary_cache = context.text_summary_cache
+        self._llm_text_compressor = LLMTextCompressor(
+            self.llm_service,
+            max_input_chars=read_positive_int_env("TRIM_LLM_MAX_INPUT_CHARS", 180000) or 180000,
+        )
         self.evidence_store = runtime_services.evidence_store
         self.deep_research_agent = runtime_services.deep_research_agent
         self.report_judge_service = runtime_services.report_judge_service
@@ -158,48 +161,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
     def _summarize_text_to_limit(self, text: str, *, max_chars: int) -> Optional[str]:
         if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
             return None
-
-        value_hash = hashlib.sha1(text.encode("utf-8")).hexdigest()
-        cache_key = f"{value_hash}:{max_chars}"
-        cached = self._text_summary_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        raw_cap = self._parse_positive_int_env("TRIM_LLM_MAX_INPUT_CHARS")
-        cap = int(raw_cap) if raw_cap is not None else 180000
-        max_input_chars = max(8000, min(cap, max_chars * 4))
-        if len(text) > max_input_chars:
-            half = max_input_chars // 2
-            value_for_prompt = text[:half] + "\n...\n" + text[-half:]
-        else:
-            value_for_prompt = text
-
-        prompt = (
-            "Compress the following text while keeping critical facts.\n"
-            f"Constraints:\n"
-            f"1) Output plain text only.\n"
-            f"2) Keep important numbers, file paths, and conclusions.\n"
-            f"3) Final output must be <= {max_chars} characters.\n\n"
-            "Text to compress:\n"
-            f"{value_for_prompt}"
-        )
-
-        try:
-            summarized = self.llm_service.chat(prompt=prompt, temperature=0.1)
-        except Exception:
-            return None
-
-        if not summarized:
-            return None
-
-        result = str(summarized).strip()
-        if len(result) > max_chars:
-            result = result[: max_chars - 3] + "..." if max_chars > 3 else result[:max_chars]
-        if result:
-            if len(self._text_summary_cache) >= 256:
-                self._text_summary_cache.pop(next(iter(self._text_summary_cache)))
-            self._text_summary_cache[cache_key] = result
-        return result
+        return self._llm_text_compressor.compress(text, max_chars=max_chars)
 
     def _trim_text(self, text: str, *, max_chars: int) -> str:
         if not text:
@@ -214,12 +176,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
 
     @staticmethod
     def _hard_truncate_text(text: Any, *, max_chars: int) -> str:
-        raw = str(text or "")
-        if len(raw) <= max_chars:
-            return raw
-        if max_chars <= 3:
-            return raw[:max_chars]
-        return raw[: max_chars - 3] + "..."
+        return truncate_text(str(text or ""), max_chars)
 
     def _extract_readme_path_hints_llm(self, content: str, max_lines: int = 20, max_chars: int = 1200) -> str:
         """Use LLM to extract lightweight path/file hints from README without full content."""
@@ -313,19 +270,14 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         raw = os.getenv(env_name)
         if raw is None:
             return None
-        value = self._parse_positive_int(raw)
+        value = read_positive_int_env(env_name)
         if value is None:
             logger.warning(
                 f"Invalid integer value for {env_name}={raw!r}; ignoring override."
             )
         return value
 
-    @staticmethod
-    def _read_bool_env(name: str, default: bool = False) -> bool:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    _read_bool_env = staticmethod(read_bool_env)
 
     def _execute_text_task(
 
@@ -379,17 +331,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
     def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
         return extract_json_object_contract(text)
 
-    @staticmethod
-    def _uniq_str_list(values: List[Any]) -> List[str]:
-        unique: List[str] = []
-        seen: Set[str] = set()
-        for item in values or []:
-            text = str(item or "").strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            unique.append(text)
-        return unique
+    _uniq_str_list = staticmethod(uniq_str_list)
 
     @staticmethod
     def _is_figure_like_path(path: str) -> bool:

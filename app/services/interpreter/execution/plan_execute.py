@@ -8,7 +8,6 @@
 import os
 import json
 import logging
-import hashlib
 import re
 import csv
 import copy
@@ -32,6 +31,9 @@ from app.services.interpreter.execution.task_executer import TaskExecutor, TaskE
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.execution.plan_execute_models import NodeExecutionStatus, NodeExecutionRecord, PlanExecutionResult
+from app.utils.env_utils import read_bool_env, read_env_raw, read_int_env
+from app.utils.llm_text_compressor import LLMTextCompressor
+from app.utils.text_utils import truncate_text
 
 logger = logging.getLogger(__name__)
 
@@ -217,13 +219,11 @@ class PlanExecutorInterpreter:
         self._analysis_report_path = self._init_analysis_report()
         self._node_outputs_index_path = self.output_dir / "node_outputs_index.json"
         self.evidence_store = EvidenceStore(output_dir=self.output_dir)
-        self._trim_llm_trigger_chars = self._read_int_env(
-            "TRIM_LLM_TRIGGER_CHARS", default=24000
+        self._llm_text_compressor = LLMTextCompressor(
+            self.llm_service,
+            max_input_chars=self._read_int_env("TRIM_LLM_MAX_INPUT_CHARS", default=180000),
+            debug_log=self._report_debug,
         )
-        self._trim_llm_max_input_chars = self._read_int_env(
-            "TRIM_LLM_MAX_INPUT_CHARS", default=180000
-        )
-        self._text_summary_cache: Dict[str, str] = {}
         self.node_execution_service = PlanNodeExecutionService(self)
 
     @staticmethod
@@ -237,21 +237,10 @@ class PlanExecutorInterpreter:
         except ValueError:
             return None
 
-    @staticmethod
-    def _read_env_raw(name: str) -> Optional[str]:
-        # .env is loaded once at import time by app.config.runtime; a per-call
-        # dotenv re-parse here used to cost one file read per env lookup.
-        return os.getenv(name)
-
-    @staticmethod
-    def _read_int_env(name: str, default: int) -> int:
-        raw = PlanExecutorInterpreter._read_env_raw(name)
-        if raw is None:
-            return default
-        try:
-            return int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
+    # .env is loaded once at import time by app.config.runtime; these used to
+    # re-parse the .env file on every call.
+    _read_env_raw = staticmethod(read_env_raw)
+    _read_int_env = staticmethod(read_int_env)
 
     def _node_layer_index(self, node: PlanNode) -> int:
         try:
@@ -360,12 +349,7 @@ class PlanExecutorInterpreter:
             self._node_records[int(node_id)] = record
             self._node_status[int(node_id)] = NodeExecutionStatus.FAILED
 
-    @staticmethod
-    def _read_bool_env(name: str, default: bool) -> bool:
-        raw = PlanExecutorInterpreter._read_env_raw(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on", "y"}
+    _read_bool_env = staticmethod(read_bool_env)
 
     @staticmethod
     def _evidence_persist_enabled() -> bool:
@@ -606,11 +590,7 @@ class PlanExecutorInterpreter:
     def _truncate_text(value: str, *, max_chars: int) -> str:
         if max_chars <= 0:
             return ""
-        if len(value) <= max_chars:
-            return value
-        if max_chars <= 3:
-            return value[:max_chars]
-        return value[: max_chars - 3] + "..."
+        return truncate_text(value, max_chars)
 
     @staticmethod
     def _report_debug(message: str) -> None:
@@ -621,56 +601,7 @@ class PlanExecutorInterpreter:
     def _summarize_text_to_limit(self, value: str, *, max_chars: int) -> Optional[str]:
         if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
             return None
-        value_hash = hashlib.sha1(value.encode("utf-8")).hexdigest()
-        cache_key = f"{value_hash}:{max_chars}"
-        cached = self._text_summary_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        cap = int(self._trim_llm_max_input_chars)
-        max_input_chars = max(8000, min(cap, max_chars * 4))
-        if len(value) > max_input_chars:
-            half = max_input_chars // 2
-            value_for_prompt = value[:half] + "\n...\n" + value[-half:]
-        else:
-            value_for_prompt = value
-
-        prompt = (
-            "Compress the following text while keeping critical facts.\n"
-            f"Constraints:\n"
-            f"1) Output plain text only.\n"
-            f"2) Keep important numbers, file paths, and conclusions.\n"
-            f"3) Final output must be <= {max_chars} characters.\n\n"
-            "Text to compress:\n"
-            f"{value_for_prompt}"
-        )
-
-        try:
-            started = time.perf_counter()
-            self._report_debug(
-                "LLM compression start "
-                f"input_chars={len(value_for_prompt)} max_chars={max_chars}"
-            )
-            summarized = self.llm_service.chat(prompt, temperature=0.1)
-        except Exception as e:
-            self._report_debug(f"LLM compression failed error={e}")
-            logger.warning("LLM compression failed, fallback to truncation: %s", e)
-            return None
-        self._report_debug(
-            "LLM compression done "
-            f"elapsed={time.perf_counter() - started:.2f}s "
-            f"output_chars={len(str(summarized or ''))}"
-        )
-
-        if not summarized:
-            return None
-
-        summarized_text = self._truncate_text(str(summarized).strip(), max_chars=max_chars)
-        if summarized_text:
-            if len(self._text_summary_cache) >= 256:
-                self._text_summary_cache.pop(next(iter(self._text_summary_cache)))
-            self._text_summary_cache[cache_key] = summarized_text
-        return summarized_text
+        return self._llm_text_compressor.compress(value, max_chars=max_chars)
 
     def _trim_text(self, value: Optional[str], *, max_chars: int = 2000) -> Optional[str]:
         if value is None:

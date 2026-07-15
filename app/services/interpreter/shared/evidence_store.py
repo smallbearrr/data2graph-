@@ -86,22 +86,8 @@ class EvidenceStore:
     def _now_iso() -> str:
         return datetime.now().isoformat()
 
-    @staticmethod
-    def _read_int_env(name: str, default: int) -> int:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        try:
-            return int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
-
-    @staticmethod
-    def _read_bool_env(name: str, default: bool = False) -> bool:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    _read_int_env = staticmethod(read_int_env)
+    _read_bool_env = staticmethod(read_bool_env)
 
     @staticmethod
     def _derive_embeddings_url(chat_url: Optional[str]) -> Optional[str]:

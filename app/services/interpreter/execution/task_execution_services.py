@@ -35,7 +35,6 @@ class ExecutionContextState:
     non_code_model: Optional[str]
     code_model: Optional[str]
     llm_gateway: LLMGateway
-    text_summary_cache: Dict[str, str]
 
 
 @dataclass
@@ -132,7 +131,6 @@ class ExecutionContextBuilder:
             non_code_model=non_code_model,
             code_model=code_model,
             llm_gateway=LLMGateway(**client_kwargs),
-            text_summary_cache={},
         )
 
 

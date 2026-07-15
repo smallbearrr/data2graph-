@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
+from app.utils.env_utils import read_bool_env
 
 
 SUPPORTED_PLOT_FAMILIES = {
@@ -898,12 +899,7 @@ class FigureReferenceRetriever:
 
 
 class FigureCritic:
-    @staticmethod
-    def _read_bool_env(name: str, default: bool = False) -> bool:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    _read_bool_env = staticmethod(read_bool_env)
 
     @staticmethod
     def _read_positive_int_env(name: str, default: int) -> int:

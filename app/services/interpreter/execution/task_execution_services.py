@@ -22,6 +22,7 @@ from app.services.interpreter.protocols import (
     NodeExecutionOwner,
     ReportExecutionOwner,
 )
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +218,7 @@ class InfoGatheringService:
     ) -> Tuple[bool, str]:
         if task_type not in {TaskType.ANALYSIS, TaskType.REPORT}:
             return False, 'task_type_not_supported'
-        reuse_enabled = self.owner._read_bool_env('INFO_GATHER_REUSE_EVIDENCE', default=True)
+        reuse_enabled = env_flags.info_gather_reuse_evidence()
         if not reuse_enabled:
             return False, 'reuse_disabled'
         if self._has_sufficient_context(task_type=task_type, subtask_results=subtask_results):
@@ -232,18 +233,14 @@ class InfoGatheringService:
         return True, 'context_insufficient'
 
     def gather(self, *, task_title: str, task_description: str, subtask_results: str = '') -> tuple[str, int]:
-        reuse_enabled = self.owner._read_bool_env('INFO_GATHER_REUSE_EVIDENCE', default=True)
+        reuse_enabled = env_flags.info_gather_reuse_evidence()
         if not reuse_enabled:
             logger.info('Info gathering skipped: INFO_GATHER_REUSE_EVIDENCE is disabled.')
             return '', 0
 
-        reuse_top_k = self.owner._parse_positive_int_env('INFO_GATHER_REUSE_TOP_K') or 8
-        max_files_from_bundles = self.owner._parse_positive_int_env('INFO_GATHER_MAX_FILES_FROM_BUNDLES') or 20
-        try:
-            reuse_min_similarity = float(os.getenv('INFO_GATHER_REUSE_MIN_SIMILARITY', '0.65'))
-        except Exception:
-            reuse_min_similarity = 0.65
-        reuse_min_similarity = max(0.0, min(1.0, reuse_min_similarity))
+        reuse_top_k = env_flags.info_gather_reuse_top_k()
+        max_files_from_bundles = env_flags.info_gather_max_files_from_bundles()
+        reuse_min_similarity = env_flags.info_gather_reuse_min_similarity()
 
         semantic_query = self._semantic_query(
             task_title=task_title,

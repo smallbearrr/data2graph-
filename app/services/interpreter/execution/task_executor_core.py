@@ -19,6 +19,7 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskExecutionPolicy,
     TaskType,
 )
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +240,7 @@ class TaskExecutorCoreMixin:
         return max(lower, min(upper, int(value)))
 
     def _build_timeout_ladder(self, *, default_timeout: int, max_timeout: int) -> List[int]:
-        raw = str(os.getenv("CODE_EXEC_TIMEOUT_LADDER", "120,240,360,600") or "").strip()
+        raw = env_flags.code_exec_timeout_ladder()
         ladder: List[int] = []
         for token in raw.split(","):
             parsed = self._parse_positive_int(token)
@@ -317,17 +318,13 @@ Context:
         task_description: str,
         is_visualization: bool,
     ) -> Dict[str, Any]:
-        default_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_DEFAULT_SEC") or 120
-        max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or 172800
+        default_timeout = env_flags.code_exec_timeout_default_sec()
+        max_timeout = env_flags.code_exec_timeout_max_sec() or 172800
         if max_timeout < default_timeout:
             max_timeout = default_timeout
-        background_threshold = (
-            self._parse_positive_int_env("CODE_EXEC_BACKGROUND_THRESHOLD_SEC") or 900
-        )
-        allow_background = self._read_bool_env("CODE_EXEC_ALLOW_BACKGROUND", default=True)
-        confirm_mode = str(
-            os.getenv("CODE_EXEC_TIMEOUT_CONFIRM_MODE", "llm_plus_system") or "llm_plus_system"
-        ).strip().lower()
+        background_threshold = env_flags.code_exec_background_threshold_sec()
+        allow_background = env_flags.code_exec_allow_background()
+        confirm_mode = env_flags.code_exec_timeout_confirm_mode()
 
         suggestion: Dict[str, Any] = {
             "estimated_runtime_sec": default_timeout,
@@ -515,7 +512,7 @@ Context:
         return entries
 
     def _bootstrap_readme_glossary_card(self) -> None:
-        enabled = self._read_bool_env("README_GLOSSARY_CARD_ENABLED", default=True)
+        enabled = env_flags.readme_glossary_card_enabled()
         if not enabled:
             logger.info("README glossary card bootstrap is disabled.")
             return
@@ -529,7 +526,7 @@ Context:
             logger.warning("Failed to read README for glossary bootstrap: %s", e)
             return
 
-        max_entries = self._parse_positive_int_env("README_GLOSSARY_MAX_ENTRIES") or 120
+        max_entries = env_flags.readme_glossary_max_entries()
         entries = self._extract_readme_glossary_entries(
             readme_text,
             max_entries=max_entries,
@@ -595,7 +592,7 @@ Context:
             logger.warning("Failed to create README glossary card: %s", e)
 
     def _bootstrap_local_index_cards(self) -> None:
-        enabled = self._read_bool_env("INFO_GATHER_BOOTSTRAP_LOCAL_CARDS", default=True)
+        enabled = env_flags.info_gather_bootstrap_local_cards()
         if not enabled:
             logger.info("Local index card bootstrap is disabled by INFO_GATHER_BOOTSTRAP_LOCAL_CARDS.")
             return
@@ -604,10 +601,10 @@ Context:
             logger.info("Local index card bootstrap skipped: no input files discovered.")
             return
 
-        max_files = self._parse_positive_int_env("INFO_GATHER_LOCAL_CARD_MAX_FILES") or 1200
-        bundle_size = self._parse_positive_int_env("INFO_GATHER_BUNDLE_MAX_FILES") or 60
-        max_bundles = self._parse_positive_int_env("INFO_GATHER_BUNDLE_MAX_COUNT") or 80
-        top_dirs = self._parse_positive_int_env("INFO_GATHER_MANIFEST_TOP_DIRS") or 30
+        max_files = env_flags.info_gather_local_card_max_files()
+        bundle_size = env_flags.info_gather_bundle_max_files()
+        max_bundles = env_flags.info_gather_bundle_max_count()
+        top_dirs = env_flags.info_gather_manifest_top_dirs()
         file_tag = f"data_fp:{self._data_fingerprint[:12]}"
 
         records: List[Dict[str, Any]] = []
@@ -833,10 +830,10 @@ Context:
         )
 
     def _build_shared_info_context(self, *, query_text: str = "") -> str:
-        if not self._read_bool_env("INFO_GATHER_REUSE_EVIDENCE", default=True):
+        if not env_flags.info_gather_reuse_evidence():
             return ""
-        max_cards = self._parse_positive_int_env("INFO_GATHER_SHARED_CARD_LIMIT") or 10
-        max_chars = self._parse_positive_int_env("INFO_GATHER_SHARED_MAX_CHARS") or 12000
+        max_cards = env_flags.info_gather_shared_card_limit()
+        max_chars = env_flags.info_gather_shared_max_chars()
         tags = ["card:info_gathering", f"data_fp:{self._data_fingerprint[:12]}"]
         try:
             cards = self.evidence_store.list_notes(tags=tags)
@@ -1148,11 +1145,11 @@ Context:
         policy.max_attempts = max(policy.max_attempts, fallback_attempts)
         policy.max_fix_attempts = min(policy.max_fix_attempts, policy.max_attempts)
 
-        env_max_attempts = self._parse_positive_int_env("TASK_RETRY_MAX_ATTEMPTS")
+        env_max_attempts = env_flags.task_retry_max_attempts()
         if env_max_attempts is not None:
             policy.max_attempts = env_max_attempts
 
-        env_max_fix_attempts = self._parse_positive_int_env("TASK_RETRY_MAX_FIX_ATTEMPTS")
+        env_max_fix_attempts = env_flags.task_retry_max_fix_attempts()
         if env_max_fix_attempts is not None:
             policy.max_fix_attempts = min(env_max_fix_attempts, policy.max_attempts)
         else:
@@ -1310,7 +1307,7 @@ Context:
         *,
         is_visualization: bool = False,
     ) -> bool:
-        strict = self._read_bool_env("CODE_REUSE_STRICT_VIS_ONLY", default=True)
+        strict = env_flags.code_reuse_strict_vis_only()
         if strict:
             return bool(is_visualization)
 
@@ -2363,7 +2360,7 @@ Rules:
         plot_family: str,
         is_visualization: bool = False,
     ) -> Dict[str, Any]:
-        if not self._read_bool_env("FIGURE_REFERENCE_PROMPT_ENABLED", default=True):
+        if not env_flags.figure_reference_prompt_enabled():
             return {}
         if not self._is_plotting_task(
             task_title,
@@ -2775,9 +2772,8 @@ Rules:
             },
             "repair_event": event,
             "pixel_upload": {
-                "enabled": str(os.getenv("FIGURE_VISUAL_REPAIR_PIXEL_UPLOAD_ENABLED", "1")).strip().lower()
-                in {"1", "true", "yes", "on", "y"},
-                "model": str(os.getenv("FIGURE_VISUAL_REPAIR_MODEL", "qwen3.5-plus") or "qwen3.5-plus").strip(),
+                "enabled": env_flags.figure_visual_repair_pixel_upload_enabled(),
+                "model": env_flags.figure_visual_repair_model(),
                 "instructions": [],
             },
         }
@@ -2848,7 +2844,7 @@ Repair context:
         pixel_meta = dict(bundle_payload.get("pixel_upload") or {})
         if not bool(pixel_meta.get("enabled")):
             return {"status": "disabled", "instructions": []}
-        max_images = max(1, min(10, self._parse_positive_int_env("FIGURE_VISUAL_REPAIR_MAX_IMAGES") or 3))
+        max_images = env_flags.figure_visual_repair_max_images()
         model = str(pixel_meta.get("model") or "qwen3.5-plus").strip()
         try:
             from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
@@ -3126,7 +3122,7 @@ Repair context:
             "- For figure packs, keep 1-3 genuinely distinct figures; do not save duplicated PNG/SVG/PDF variants unless they are required as alternate formats.",
         ]
 
-        if self._read_bool_env("FIGURE_DESIGN_PRINCIPLES_ENABLED", default=True):
+        if env_flags.figure_design_principles_enabled():
             lines.extend(
                 [
                     "",

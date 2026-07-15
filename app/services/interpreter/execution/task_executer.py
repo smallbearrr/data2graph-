@@ -40,6 +40,7 @@ from app.utils.llm_text_compressor import LLMTextCompressor
 from app.utils.text_utils import parse_positive_int, truncate_text, uniq_str_list
 from app.services.interpreter.research.deep_research_agent import DeepResearchAgent
 from pathlib import Path
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         self.llm_service = runtime_services.llm_service
         self._llm_text_compressor = LLMTextCompressor(
             self.llm_service,
-            max_input_chars=read_positive_int_env("TRIM_LLM_MAX_INPUT_CHARS", 180000) or 180000,
+            max_input_chars=env_flags.trim_llm_max_input_chars(),
         )
         self.evidence_store = runtime_services.evidence_store
         self.deep_research_agent = runtime_services.deep_research_agent
@@ -189,7 +190,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         }
 
     def _summarize_text_to_limit(self, text: str, *, max_chars: int) -> Optional[str]:
-        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+        if env_flags.skip_llm_compression():
             return None
         return self._llm_text_compressor.compress(text, max_chars=max_chars)
 
@@ -198,7 +199,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             return ""
         if len(text) <= max_chars:
             return text
-        if not self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+        if not env_flags.skip_llm_compression():
             summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
             if summarized is not None:
                 return summarized

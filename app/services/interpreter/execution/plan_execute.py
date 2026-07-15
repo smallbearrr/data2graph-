@@ -36,6 +36,7 @@ from app.services.interpreter.execution.derived_figures import DERIVED_FIGURE_BU
 from app.utils.env_utils import read_bool_env, read_env_raw, read_int_env
 from app.utils.llm_text_compressor import LLMTextCompressor
 from app.utils.text_utils import truncate_text
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,7 @@ class PlanExecutorInterpreter:
         self.evidence_store = EvidenceStore(output_dir=self.output_dir)
         self._llm_text_compressor = LLMTextCompressor(
             self.llm_service,
-            max_input_chars=self._read_int_env("TRIM_LLM_MAX_INPUT_CHARS", default=180000),
+            max_input_chars=env_flags.trim_llm_max_input_chars(),
             debug_log=self._report_debug,
         )
         self.node_execution_service = PlanNodeExecutionService(self)
@@ -403,16 +404,13 @@ class PlanExecutorInterpreter:
 
     _read_bool_env = staticmethod(read_bool_env)
 
-    @staticmethod
-    def _evidence_persist_enabled() -> bool:
-        raw = os.getenv("PLAN_EXECUTOR_EVIDENCE_PERSIST_ENABLED", "true") or "true"
-        return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    _evidence_persist_enabled = staticmethod(env_flags.evidence_persist_enabled)
 
     def _should_skip_text_nodes(self) -> bool:
-        raw = self._read_env_raw("PLAN_EXEC_SKIP_TEXT_NODES")
-        if raw is not None:
-            return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-        return self._read_bool_env("PLAN_EXEC_SKIP_NON_CODE_NODES", default=False)
+        override = env_flags.skip_text_nodes()
+        if override is not None:
+            return override
+        return env_flags.skip_non_code_nodes()
 
     @staticmethod
     def _task_type_from_node_metadata(node: Any) -> Optional[TaskType]:
@@ -444,7 +442,7 @@ class PlanExecutorInterpreter:
             return target.as_posix()
 
     def _auto_derived_visualizations_enabled(self) -> bool:
-        return self._read_bool_env("PLAN_AUTO_DERIVE_STRUCTURED_FIGURES", True)
+        return env_flags.auto_derive_structured_figures()
 
     @staticmethod
     def _load_json_file(path: Path) -> Optional[Dict[str, Any]]:
@@ -1725,7 +1723,7 @@ class PlanExecutorInterpreter:
         self._report_debug(f"collect_dependency_context start node={node_id}")
         context_parts: List[str] = []
         collected_ids: Set[int] = set()
-        render_card_limit = self._read_int_env("EVIDENCE_DEP_CONTEXT_CARD_LIMIT", default=20)
+        render_card_limit = env_flags.evidence_dep_context_card_limit()
         if render_card_limit <= 0:
             render_card_limit = 20
         current_query_text = " ".join(
@@ -2006,13 +2004,7 @@ class PlanExecutorInterpreter:
         backend = str(getattr(self.task_executor, "code_executor_backend", "") or "").strip().lower()
         if backend != "acpx":
             return configured
-        raw = str(os.getenv("PLAN_EXECUTOR_ACPX_CONCURRENCY", "") or "").strip()
-        if raw:
-            try:
-                return max(1, int(raw))
-            except (TypeError, ValueError):
-                pass
-        return 1
+        return env_flags.acpx_layer_concurrency() or 1
 
     def _run_layer_nodes(self, node_ids: List[int]) -> Dict[int, bool]:
         """Execute one layer's nodes on a bounded thread pool.

@@ -20,6 +20,7 @@ from app.services.interpreter.execution.task_executor_types import (
 from app.services.interpreter.execution.task_executor_crewai_models import (
     CrewAIArtifactSyncResult,
 )
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -52,21 +53,14 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             return self._normalize_local_path_text(str(self.output_dir))
 
     def _code_workspace_directory(self) -> str:
-        raw = str(
-            os.getenv(
-                "CREWAI_CODE_WORKSPACE_DIRECTORY",
-                self._default_code_workspace_directory(),
-            )
-            or self._default_code_workspace_directory()
-        ).strip()
+        raw = env_flags.crewai_code_workspace_directory(self._default_code_workspace_directory())
         return self._normalize_local_path_text(raw)
 
     def _crewai_code_timeout_sec(self) -> int:
-        return self._parse_positive_int_env("CREWAI_CODE_TIMEOUT") or 90
+        return env_flags.crewai_code_timeout_sec()
 
     def _crewai_code_max_attempts(self) -> int:
-        value = self._parse_positive_int_env("CREWAI_CODE_MAX_ATTEMPTS") or 2
-        return max(1, value)
+        return env_flags.crewai_code_max_attempts()
 
     def _crewai_workspace_path(self) -> Path:
         return Path(self._code_workspace_directory()).resolve()

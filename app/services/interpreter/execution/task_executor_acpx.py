@@ -30,6 +30,7 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskExecutionResult,
     TaskType,
 )
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -65,17 +66,13 @@ class TaskExecutorACPXMixin:
     }
 
     def _resolve_code_executor_backend(self) -> str:
-        raw = str(
-            os.getenv("ANALYSIS_EXECUTOR_BACKEND")
-            or os.getenv("CODE_EXECUTOR_BACKEND")
-            or "acpx"
-        ).strip().lower()
+        raw = env_flags.analysis_executor_backend()
         self.acpx_agent_name = None
         if raw.startswith("acpx:"):
             agent = str(raw.split(":", 1)[1] or "").strip().lower()
             self.acpx_agent_name = self._ACPX_AGENT_ALIASES.get(agent, agent or "codex")
             return "acpx"
-        agent_hint = str(os.getenv("ACPX_AGENT") or "").strip().lower()
+        agent_hint = env_flags.acpx_agent()
         if raw == "acpx":
             self.acpx_agent_name = self._ACPX_AGENT_ALIASES.get(agent_hint, agent_hint or "codex")
             return "acpx"
@@ -89,7 +86,7 @@ class TaskExecutorACPXMixin:
         )
 
     def _acpx_timeout_sec(self, fallback: int) -> int:
-        env_value = self._parse_positive_int_env("ACPX_TIMEOUT_SEC")
+        env_value = env_flags.acpx_timeout_sec()
         return max(1, env_value or int(fallback))
 
     def _acpx_node_timeout_sec(
@@ -104,20 +101,16 @@ class TaskExecutorACPXMixin:
         return max(int(minimum), self._acpx_timeout_sec(fallback))
 
     def _acpx_fast_visualization_enabled(self) -> bool:
-        return self._read_bool_env("ACPX_FAST_VISUALIZATION", default=False)
+        return env_flags.acpx_fast_visualization()
 
     def _acpx_max_turns(self) -> int:
-        return max(1, self._parse_positive_int_env("ACPX_MAX_TURNS") or 24)
+        return env_flags.acpx_max_turns()
 
     def _acpx_model(self) -> Optional[str]:
-        raw = str(os.getenv("ACPX_MODEL", "") or "").strip()
-        return raw or None
+        return env_flags.acpx_model()
 
     def _acpx_allowed_tools(self) -> Optional[str]:
-        raw = os.getenv("ACPX_ALLOWED_TOOLS")
-        if raw is None:
-            return None
-        return str(raw).strip()
+        return env_flags.acpx_allowed_tools()
 
     def _acpx_cwd(self) -> str:
         return self._code_workspace_directory()
@@ -144,7 +137,7 @@ class TaskExecutorACPXMixin:
         task_title: str,
         stage: str,
     ) -> ACPXInvocationResult:
-        agent = str(getattr(self, "acpx_agent_name", None) or os.getenv("ACPX_AGENT") or "codex").strip().lower()
+        agent = str(getattr(self, "acpx_agent_name", None) or env_flags.acpx_agent() or "codex").strip().lower()
         agent = self._ACPX_AGENT_ALIASES.get(agent, agent or "codex")
         payload = self._acpx_run_tool()._run(
             prompt=prompt,
@@ -2370,7 +2363,7 @@ class TaskExecutorACPXMixin:
         last_category = ExecutionErrorCategory.UNKNOWN
         retry_guidance = ""
         critic_retry_count = 0
-        critic_retry_limit = self._parse_positive_int_env("FIGURE_CRITIC_MAX_REPAIRS")
+        critic_retry_limit = env_flags.figure_critic_max_repairs()
         if critic_retry_limit is None:
             critic_retry_limit = max(1, max_attempts - 1)
         critic_retry_limit = max(1, min(int(critic_retry_limit), max(1, max_attempts - 1)))

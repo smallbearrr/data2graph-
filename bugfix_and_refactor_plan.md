@@ -459,3 +459,28 @@ run_report_only(cfg, plan_id=<已有plan>, force_rerun=True)
 ```
 
 冒烟通过标准：报告生成成功、`node_outputs_index.json` 与改造前节点数一致、日志无新增 ERROR。
+
+---
+
+## 8. 执行记录（2026-07-15，分支 `fix/code-quality-p0-p1`）
+
+第 1-4 批已全部执行完毕，共 11 个 commit。按需项（P1-4、P1-6、P2-1、P2-2、P2-3）与 TaskExecutor 大拆分仍待后续排期。
+
+| 条目 | Commit | 状态 | 备注 / 与文档的偏差 |
+|------|--------|------|---------------------|
+| P0-1 | `a4d7d8b` + `aa3d857` | ✅ | **偏差**：既有守卫测试 `test_*_skip_llm_compression_defaults_to_full_text_passthrough` 显式断言"全文透传"（当初有意行为）。已更新为"不调 LLM + 强制截断"。若后续报告质量因证据截断回退，应调整调用点的 max_chars，而不是恢复透传。 |
+| P0-2 | `b2f79c5` | ✅ | 删除约 190 行。`task_executor_acpx.py` 中的 "opencode" 为 ACPX agent 别名（在用），保留。 |
+| P0-3 | `0d056e1` | ✅ | 新增 MRO 锁定测试 `tests/unit/test_task_executor_mro.py`。 |
+| P0-4 | `f806d79` | ✅ | `plan_node_execution_service.py` 的写入原本已在锁内（文档预判偏保守），仅补 1 处裸读；plan_execute.py 全部读写收敛到 6 个带锁 helper；LLMGateway trace 改 `threading.local`；单例双检锁。 |
+| P0-5 | `a56f643` | ✅ | `_run_layer_nodes` 改 `ThreadPoolExecutor`；`report_flow.py` 两处按计划仅做 `run_coro_blocking` 防御（完整去 asyncio 化留待后续）；新增 `app/utils/async_utils.py`。 |
+| P1-1 | `b8f2dcb` | ✅ | 新增 `app/utils/llm_text_compressor.py`（LRU）。**偏差**：`report_latex_export._read_bool_env` 为三态语义，不收敛。行为变化：`read_bool_env` 真值集含 `"y"`；`uniq_str_list` 大小写不敏感去重。 |
+| P1-2 | `c067f82` | ✅ | `config/runtime.py` 本已有幂等 `load_dotenv`，无需新增加载点；仅删热路径 dotenv 分支。 |
+| P1-3 | `a900bb3` | ✅ | `task_executor_crewai.py` 2584→约 950 行。**偏差 1**：`_select_skill_injection` stub 保留（`skill_selection` 已进入 node_output.json 契约），仅补文档与 debug 日志。**偏差 2**：TreeSimplifier DAG 构建未移入 fallback 分支——`self.dag` 在主路径（`_collect_dependency_context` 一带）仍被使用。`_analyze_task_type` 改纯规则。 |
+| P1-5 | `2068255` | ✅ | `readme_path_hints` 惰性 property；`prepare()` 由 `NodeExecutionService.execute()` 统一触发（比文档方案的两个调用点更收口）。 |
+| P2-4 | `72001b3` | ✅ | deque 拓扑（顺带抽出可测的 `_dependency_topo_order`）、并发数读缓存属性、`extract_content` 收窄异常、LRU（并入 P1-1 的压缩器）。 |
+| 测试 | `72001b3` 等 | ✅ | `tests/unit/` 新增 7 个文件共 48 个用例；全套 66 通过。 |
+
+### 基线与回归说明
+
+- 基线（修复前）：16 通过、2 失败。修复后：66 通过、同样 2 失败。
+- 两个失败均为 `tests/test_rerun_reports_parallel.py` 中 Windows 环境问题（`TemporaryDirectory` 清理 `.db` 文件时 `NotADirectoryError`），与本次修复无关，属既有问题（可作为后续 P1-4 顺带修复项：teardown 改 `ignore_cleanup_errors=True`）。

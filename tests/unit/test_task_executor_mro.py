@@ -12,7 +12,7 @@ from app.services.interpreter.execution.crewai_adapter import CrewAIAdapterMixin
 from app.services.interpreter.execution.executor_workspace import (
     TaskExecutorWorkspaceMixin,
 )
-from app.services.interpreter.execution.task_executer import TaskExecutor
+from app.services.interpreter.execution.task_executor import TaskExecutor
 from app.services.interpreter.execution.task_executor_acpx import TaskExecutorACPXMixin
 from app.services.interpreter.execution.task_executor_core import TaskExecutorCoreMixin
 

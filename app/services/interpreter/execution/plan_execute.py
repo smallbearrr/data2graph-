@@ -28,7 +28,7 @@ from app.services.interpreter.execution.plan_node_execution_service import PlanN
 from app.repository.plan_repository import PlanRepository
 from app.services.plans.plan_models import PlanNode, PlanTree
 from app.services.plans.tree_simplifier import TreeSimplifier, DAG, DAGNode
-from app.services.interpreter.execution.task_executer import TaskExecutor, TaskExecutionResult, TaskType
+from app.services.interpreter.execution.task_executor import TaskExecutor, TaskExecutionResult, TaskType
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.execution.plan_execute_models import NodeExecutionStatus, NodeExecutionRecord, PlanExecutionResult

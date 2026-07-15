@@ -4,7 +4,7 @@ import os
 import unittest
 
 from app.services.interpreter.execution.plan_execute import PlanExecutorInterpreter
-from app.services.interpreter.execution.task_executer import TaskExecutor
+from app.services.interpreter.execution.task_executor import TaskExecutor
 
 
 class _TaskExecutorStub:

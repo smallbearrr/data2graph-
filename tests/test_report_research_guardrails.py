@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from app.services.interpreter.execution.plan_execute import PlanExecutorInterpreter
-from app.services.interpreter.execution.task_executer import TaskExecutor
+from app.services.interpreter.execution.task_executor import TaskExecutor
 from app.services.interpreter.report.report_artifact_service import ReportArtifactService
 from app.services.interpreter.report.report_render_service import ReportRenderService
 from app.services.interpreter.research.query_builder import build_query_context, generate_queries

@@ -10,7 +10,7 @@ import unittest
 
 from app.services.interpreter import protocols
 from app.services.interpreter.execution.plan_execute import PlanExecutorInterpreter
-from app.services.interpreter.execution.task_executer import TaskExecutor
+from app.services.interpreter.execution.task_executor import TaskExecutor
 from app.services.interpreter.report.report_flow_service import ReportFlowService
 from app.services.interpreter.report.report_render_service import ReportRenderService
 

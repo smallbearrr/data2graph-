@@ -3,7 +3,7 @@
 import os
 import unittest
 
-from app.services.interpreter.execution.task_executer import TaskExecutor
+from app.services.interpreter.execution.task_executor import TaskExecutor
 from app.services.interpreter.execution.task_executor_types import (
     ExecutionErrorCategory,
     RetryAction,

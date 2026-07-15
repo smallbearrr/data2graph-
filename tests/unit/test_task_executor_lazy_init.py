@@ -44,7 +44,7 @@ class TaskExecutorLazyInitTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build_executor(self):
-        from app.services.interpreter.execution.task_executer import TaskExecutor
+        from app.services.interpreter.execution.task_executor import TaskExecutor
 
         with patch(
             "app.services.interpreter.execution.task_execution_services.LLMGateway",
@@ -53,7 +53,7 @@ class TaskExecutorLazyInitTests(unittest.TestCase):
             return TaskExecutor(data_dir=self.data_dir, output_dir=self.output_dir)
 
     def test_constructor_defers_llm_bootstrap_work(self):
-        from app.services.interpreter.execution.task_executer import TaskExecutor
+        from app.services.interpreter.execution.task_executor import TaskExecutor
 
         with patch.object(
             TaskExecutor, "_extract_readme_path_hints_llm", return_value="hints"

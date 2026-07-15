@@ -16,6 +16,7 @@ from app.services.interpreter.report.report_json_contract import (
 )
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult, TaskType
+from app.services.interpreter.report import outline_support
 
 logger = logging.getLogger(__name__)
 
@@ -23,29 +24,32 @@ logger = logging.getLogger(__name__)
 class TaskExecutorReportOutlineMixin:
     """Report outline and analysis helpers for TaskExecutor."""
 
-    @staticmethod
-    def _safe_html_text(text: str) -> str:
-        return (
-            str(text or "")
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace('"', "&quot;")
-        )
+    # Pure helpers moved to a dedicated module; these bindings keep the
+    # historical self._x(...) call sites working unchanged.
 
-    @staticmethod
-    def _figure_identity_key(path: str) -> str:
-        normalized = str(path or "").replace("\\", "/").strip().lower()
-        if not normalized:
-            return ""
-        path_obj = Path(normalized)
-        stem = path_obj.stem.strip().lower()
-        if not stem:
-            return normalized
-        parent = path_obj.parent.as_posix().strip().lower()
-        if not parent or parent == ".":
-            return stem
-        return f"{parent}/{stem}"
+    _safe_html_text = staticmethod(outline_support._safe_html_text)
+    _figure_identity_key = staticmethod(outline_support._figure_identity_key)
+    _is_tabular_preview_path = staticmethod(outline_support._is_tabular_preview_path)
+    _extract_cited_card_positions = staticmethod(outline_support._extract_cited_card_positions)
+    _contains_cjk = staticmethod(outline_support._contains_cjk)
+    _extract_card_ids_from_text = staticmethod(outline_support._extract_card_ids_from_text)
+    _infer_chapter_role = staticmethod(outline_support._infer_chapter_role)
+    _split_markdown_paragraphs = staticmethod(outline_support._split_markdown_paragraphs)
+    _split_sentences = staticmethod(outline_support._split_sentences)
+    _normalize_sentence_for_overlap = staticmethod(outline_support._normalize_sentence_for_overlap)
+    _is_result_numeric_sentence = staticmethod(outline_support._is_result_numeric_sentence)
+    _is_result_outcome_sentence = staticmethod(outline_support._is_result_outcome_sentence)
+    _first_occurrence = staticmethod(outline_support._first_occurrence)
+    _prettify_figure_label = staticmethod(outline_support._prettify_figure_label)
+    _truncate_table_cell = staticmethod(outline_support._truncate_table_cell)
+    _normalize_heading_text = staticmethod(outline_support._normalize_heading_text)
+    _extract_glossary_lines_from_notes = staticmethod(outline_support._extract_glossary_lines_from_notes)
+    _coerce_bool = staticmethod(outline_support._coerce_bool)
+    _report_card_priority = staticmethod(outline_support._report_card_priority)
+    _format_plan_value = staticmethod(outline_support._format_plan_value)
+
+
+
 
     def _collect_chapter_figure_candidates(
         self,
@@ -88,12 +92,6 @@ class TaskExecutorReportOutlineMixin:
 
         return candidates
 
-    @staticmethod
-    def _is_tabular_preview_path(path: str) -> bool:
-        lower = str(path or "").strip().lower()
-        if not lower:
-            return False
-        return lower.endswith((".csv", ".tsv"))
 
     def _canonical_report_artifact_path(self, raw_path: str) -> str:
         norm = self._normalize_path_text(raw_path)
@@ -180,14 +178,6 @@ class TaskExecutorReportOutlineMixin:
                     item["note_ids"].append(note_id)
         return candidates
 
-    @staticmethod
-    def _extract_cited_card_positions(content_markdown: str) -> Dict[str, int]:
-        positions: Dict[str, int] = {}
-        for match in re.finditer(r"\[Card\s+([^\]]+)\]", content_markdown or "", flags=re.IGNORECASE):
-            note_id = str(match.group(1) or "").strip()
-            if note_id and note_id not in positions:
-                positions[note_id] = match.start()
-        return positions
 
     def _get_report_style_profile(self) -> Dict[str, Any]:
         style = str(os.getenv("REPORT_ACADEMIC_STYLE", "journal") or "journal").strip().lower()
@@ -229,121 +219,13 @@ class TaskExecutorReportOutlineMixin:
             "force_fixed_conclusion": force_fixed_conclusion,
         }
 
-    @staticmethod
-    def _contains_cjk(text: str) -> bool:
-        return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
 
-    @staticmethod
-    def _extract_card_ids_from_text(text: str) -> List[str]:
-        ids: List[str] = []
-        seen: Set[str] = set()
-        for match in re.finditer(r"\[Card\s+([^\]]+)\]", str(text or ""), flags=re.IGNORECASE):
-            note_id = str(match.group(1) or "").strip()
-            if not note_id or note_id in seen:
-                continue
-            seen.add(note_id)
-            ids.append(note_id)
-        return ids
 
-    @staticmethod
-    def _infer_chapter_role(chapter_title: str) -> str:
-        title = str(chapter_title or "").strip().lower()
-        if any(x in title for x in {"background", "objective", "introduction"}):
-            return "background"
-        if "conclusion" in title:
-            return "conclusion"
-        if "method" in title or "experimental setup" in title:
-            return "methods"
-        if "quantitative result" in title or title == "quantitative results" or "results" in title:
-            return "results"
-        return "other"
 
-    def _split_markdown_paragraphs(self, content_markdown: str) -> List[str]:
-        content = str(content_markdown or "").strip()
-        if not content:
-            return []
-        raw_blocks = re.split(r"\n\s*\n", content)
-        blocks: List[str] = []
-        for block in raw_blocks:
-            text = str(block or "").strip()
-            if not text:
-                continue
-            if text.startswith("#"):
-                continue
-            if text.startswith("<div"):
-                continue
-            if text.startswith("```"):
-                continue
-            blocks.append(text)
-        return blocks
 
-    @staticmethod
-    def _split_sentences(text: str) -> List[str]:
-        blob = str(text or "").strip()
-        if not blob:
-            return []
-        pieces = re.split(r"(?<=[\.\!\?\;])\s+|\n+", blob)
-        return [str(x).strip() for x in pieces if str(x).strip()]
 
-    @staticmethod
-    def _normalize_sentence_for_overlap(sentence: str) -> str:
-        text = str(sentence or "").lower()
-        text = re.sub(r"\[card\s+[^\]]+\]", " ", text, flags=re.IGNORECASE)
-        text = re.sub(r"`[^`]+`", " ", text)
-        text = re.sub(r"[^a-z0-9\s]", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
-        return text
 
-    @staticmethod
-    def _is_result_numeric_sentence(sentence: str) -> bool:
-        text = str(sentence or "")
-        lower = text.lower()
-        if not re.search(r"\d", text):
-            return False
-        result_patterns = [
-            r"\bari\b",
-            r"\bnmi\b",
-            r"\bauc\b",
-            r"\bf1\b",
-            r"\bscore\b",
-            r"\bexplained variance\b",
-            r"\bcumulative variance\b",
-            r"\bimprovement\b",
-            r"\boutperform",
-            r"\bhigher than\b",
-            r"\blower than\b",
-            r"\bmetric\b",
-            r"\bresults?/metrics?_",
-        ]
-        return any(re.search(pattern, lower) for pattern in result_patterns)
 
-    @staticmethod
-    def _is_result_outcome_sentence(sentence: str) -> bool:
-        lower = str(sentence or "").lower()
-        if not lower:
-            return False
-        outcome_patterns = [
-            r"\boutperform",
-            r"\bunderperform",
-            r"\bbetter than\b",
-            r"\bworse than\b",
-            r"\bhighest\b",
-            r"\blowest\b",
-            r"\byielded\b",
-            r"\bachieved\b",
-            r"\bshowed\b",
-            r"\bindicat(?:e|es|ed)\b",
-            r"\bsuggest(?:s|ed)\b",
-            r"\bperformance\b",
-            r"\bclustering\b",
-            r"\bresults?\b",
-            r"\bmetrics?\b",
-            r"\bari\b",
-            r"\bnmi\b",
-            r"\bexplained variance\b",
-            r"\bcumulative variance\b",
-        ]
-        return any(re.search(pattern, lower) for pattern in outcome_patterns)
 
     def _enforce_background_content_policy(
         self,
@@ -697,19 +579,6 @@ class TaskExecutorReportOutlineMixin:
             )
         return text, violations
 
-    @staticmethod
-    def _first_occurrence(content_lower: str, *needles: str) -> Optional[int]:
-        best: Optional[int] = None
-        for needle in needles:
-            value = str(needle or "").strip().lower()
-            if not value:
-                continue
-            idx = content_lower.find(value)
-            if idx == -1:
-                continue
-            if best is None or idx < best:
-                best = idx
-        return best
 
     def _select_referenced_section_figures(
         self,
@@ -796,12 +665,6 @@ class TaskExecutorReportOutlineMixin:
                 ordered.append(normalized)
         return ordered
 
-    @staticmethod
-    def _prettify_figure_label(path_text: str) -> str:
-        stem = Path(str(path_text or "")).stem
-        text = re.sub(r"[_\-]+", " ", stem).strip()
-        text = re.sub(r"\s+", " ", text)
-        return text.title() if text else "Figure"
 
     def _select_referenced_section_tables(
         self,
@@ -917,14 +780,6 @@ class TaskExecutorReportOutlineMixin:
                 continue
         return None
 
-    @staticmethod
-    def _truncate_table_cell(value: Any, *, max_chars: int) -> str:
-        text = str(value or "").replace("\n", " ").replace("\r", " ").strip()
-        if len(text) <= max_chars:
-            return text
-        if max_chars <= 3:
-            return text[:max_chars]
-        return text[: max_chars - 3] + "..."
 
     def _load_table_preview_rows(
         self,
@@ -1228,11 +1083,6 @@ class TaskExecutorReportOutlineMixin:
             lines.append("")
         return lines
 
-    @staticmethod
-    def _normalize_heading_text(value: str) -> str:
-        text = str(value or "").strip().lower()
-        text = re.sub(r"\s+", " ", text)
-        return text
 
     def _strip_duplicate_leading_heading(
         self,
@@ -1326,41 +1176,7 @@ class TaskExecutorReportOutlineMixin:
 
         return "\n".join(normalized).strip()
 
-    @staticmethod
-    def _extract_glossary_lines_from_notes(notes_content: List[Dict[str, Any]]) -> List[str]:
-        pairs: Dict[str, str] = {}
-        pattern = re.compile(r"^\s*-\s*([A-Za-z0-9_\-]{2,24})\s*:\s*(.+?)\s*$")
-        for note in notes_content:
-            if not isinstance(note, dict):
-                continue
-            tags = [str(x).strip().lower() for x in (note.get("tags") or [])]
-            if "card:glossary" not in tags:
-                continue
-            supports = str(note.get("supports", "") or "")
-            for raw_line in supports.splitlines():
-                match = pattern.match(raw_line)
-                if not match:
-                    continue
-                abbr = str(match.group(1)).strip()
-                full = str(match.group(2)).strip()
-                if not abbr or not full:
-                    continue
-                if abbr not in pairs:
-                    pairs[abbr] = full
-        return [f"- {abbr}: {full}" for abbr, full in sorted(pairs.items(), key=lambda item: item[0].lower())]
 
-    @staticmethod
-    def _coerce_bool(value: Any) -> Optional[bool]:
-        if isinstance(value, bool):
-            return value
-        if value is None:
-            return None
-        text = str(value).strip().lower()
-        if text in {"1", "true", "yes", "on"}:
-            return True
-        if text in {"0", "false", "no", "off"}:
-            return False
-        return None
 
     def _collect_note_paths(self, note: Dict[str, Any]) -> List[str]:
         paths: List[str] = []
@@ -1425,24 +1241,6 @@ class TaskExecutorReportOutlineMixin:
             profile["figure_only_artifacts"] = figure_count > 0 and non_figure_count == 0
         return profiles
 
-    @staticmethod
-    def _report_card_priority(tags: List[Any]) -> int:
-        normalized = {str(x).strip().lower() for x in (tags or []) if str(x).strip()}
-        if "card:metric" in normalized:
-            return 120
-        if "card:metric_plan" in normalized:
-            return 108
-        if "card:method" in normalized:
-            return 95
-        if "card:finding" in normalized:
-            return 85
-        if "card:artifact" in normalized:
-            return 70
-        if "card:execution" in normalized:
-            return 60
-        if "card:glossary" in normalized:
-            return 50
-        return 40
 
     def _report_note_exclusion_reason(self, note: Dict[str, Any]) -> Optional[str]:
         if not isinstance(note, dict):
@@ -1670,20 +1468,6 @@ class TaskExecutorReportOutlineMixin:
 
         return cards, notes_map
 
-    @staticmethod
-    def _format_plan_value(value: Any, *, max_chars: int = 240) -> str:
-        if value is None:
-            return "(none)"
-        if isinstance(value, dict):
-            text = ", ".join(f"{k}={v}" for k, v in list(value.items())[:8])
-        elif isinstance(value, list):
-            text = ", ".join(str(x) for x in value[:8])
-        else:
-            text = str(value)
-        text = re.sub(r"\s+", " ", text).strip()
-        if len(text) > max_chars:
-            return text[: max_chars - 3] + "..."
-        return text or "(none)"
 
     def _build_reproducibility_protocol_section(
         self,

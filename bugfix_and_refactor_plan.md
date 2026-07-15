@@ -484,3 +484,51 @@ run_report_only(cfg, plan_id=<已有plan>, force_rerun=True)
 
 - 基线（修复前）：16 通过、2 失败。修复后：66 通过、同样 2 失败。
 - 两个失败均为 `tests/test_rerun_reports_parallel.py` 中 Windows 环境问题（`TemporaryDirectory` 清理 `.db` 文件时 `NotADirectoryError`），与本次修复无关，属既有问题（可作为后续 P1-4 顺带修复项：teardown 改 `ignore_cleanup_errors=True`）。
+
+---
+
+## 9. 执行记录：第 5-9 批（2026-07-16，分支 `fix/code-quality-p0-p1`）
+
+行为保持型重构，11 个 commit。硬约束是「每个 commit 行为等价」——不改控制流、默认值、输出格式；唯一例外是 P1-4 新增日志与修复 2 个 Windows-only 测试环境失败。
+
+| 条目 | Commit | 状态 | 备注 / 偏差 |
+|------|--------|------|-------------|
+| P1-4 吞错治理 | `5eedfb6` | ✅ | 70 处补日志（debug/warning 三级），控制流与返回值全部不变；19 处「异常已在返回值中体现」的保留原样；6 个模块补 module logger。顺带修好 2 个 Windows 临时目录清理失败 → 全套首次 0 失败。 |
+| C12 残余重复 | `acfd0c8` | ✅ | `parse_positive_int` 提入 text_utils；`read_tristate_bool_env` 提入 env_utils。**偏差**：3 份 `extract_json_object` **不合并**——策略确实不同（去围栏+最外层 / 首个平衡对象 / 字符串感知扫描），各有活跃调用方，改为互相交叉引用文档说明。 |
+| P1-6 图表迁出 | `c599d64` | ✅ | Reactome 专用图迁至 `derived_figures.py` + 注册表；绘图代码逐字节搬移，输出不变。 |
+| C14 Protocol | `cc2c4cf` | ✅ | 7 处 `owner: Any`（比计划预估的 5 处多）→ 9 个 Protocol。**关键点**：`__protocol_attrs__` 在 `from __future__ import annotations` 下为空，一致性测试会「假绿」；改用 `__annotations__ + vars()` 并用负向控制验证。 |
+| C15 env 收口 | `5743527` | ✅ | 44 个 flag 收入 `app/config/env_flags.py`（含默认值文档）。**语义保持**：按调用读取而非启动缓存（测试与流水线会中途改 env）。环境变量名全部不动（含 `CREWAI_*`——改名会静默丢用户配置）。3 处 `os.getenv` 有意保留（参数化读取器、subprocess env 拷贝、2 处 trace 标签——走归一化访问器会改变 trace 大小写）。 |
+| C16 crewai 改名 | `27eeb0d` | ✅ | 85 处改名；928 行的 mixin 按职责拆为 `executor_workspace.py` + `crewai_adapter.py` + core 并删除；`TaskExecutorCoreMixin` 改为直接进入 TaskExecutor 基类（原 mixin 是它进 MRO 的桥）。 |
+| C17 文件改名 | `dd5afc3` | ✅ | `task_executer` → `task_executor`（execution + prompts）；旧路径留 deprecated shim 并有测试锁定同一对象。 |
+| C18 core 纯函数 | `16a8c50` | ✅ | 26 个 helper → 4 个模块。**抓到 3 个机械搬移引入的缺陷**（残留类限定引用、丢 json/Set、丢 re），全套测试当时仍是绿的——靠逐函数实际调用发现。 |
+| C19/C20 report+acpx | `2ed2254` | ⚠️ | 38 个 helper → 3 个模块。**该 commit 的归因是错的**：被拒的 5 个函数并非「含多行字符串不可 dedent」，真因见下。顺带消除 `_prettify_figure_label` 在两个 report mixin 中的重复定义（实现逐字节相同，MRO 谁赢都不改行为）。 |
+| C21 retry 家族 | `21f844e` | ✅ | **设计偏差**：计划要抽 `RetryEngine` 类，但代码显示这 11 个方法**零实例状态**（`self.` 全是兄弟调用）——包成类等于造空壳，改为并入 `error_classification.py`。又抓到 2 个搬移缺陷（丢 `os` import、`_hard_truncate_text` 未定义），同样是测试全绿下的潜伏 NameError，已补测试。 |
+| C22/C23 | `78aaef1` | ⚠️ | `ArtifactValidator(output_dir)` 抽出（真有状态，合理）。**AcpxPromptBuilder 有意不抽**：`_build_code_execution_prompt` 依赖 13 个兄弟方法（整个 workspace 路径表面 + plot brief + metadata），注入它们等于把 executor 整个传进去，重造 C14 刚消灭的 `owner: Any`。 |
+
+### 工具链真因（值得记录）
+
+多次「无法 dedent」并非多行字符串，而是提取脚本用 `read_bytes().decode()` 保留 CRLF 后 `split("\n")`，每行尾留下裸 `\r`；`textwrap.dedent` 的空行正则是 `^[ \t]+$`，不匹配 `\r`，于是把这些行当成零缩进 → 公共前缀为空 → 拒绝 dedent。后果是函数保持缩进、**被静默嵌套进前一个函数**（语法合法、模块级查不到）。修复后 C19/C20 被拒的 5 个函数可正常提取，留作后续。
+
+### 完成判据核对（**未全部达成**）
+
+| 判据 | 目标 | 实际 | 结论 |
+|------|------|------|------|
+| `task_executor_crewai.py` 删除 | 是 | 已删除 | ✅ |
+| `TaskExecutor` 类本体 | <300 行 | 336 行 | ⚠️ 接近 |
+| `task_executor_core.py` | <800 行 | 3015 行（原 3261） | ❌ |
+| 无文件 >2500 行 | 是 | core 3015、acpx 2752 | ❌ |
+
+core 现存 60 个方法 2825 行：41 个（1591 行）无实例状态但调用兄弟方法，**可按 C21 的模式继续外移**；19 个（1234 行）真有状态。剩余工作是清晰的增量，不是死路。
+
+### 后续工作（按价值排序）
+
+1. 用修好的工具重跑 C19/C20 被拒的 5 个函数（注意：脚本会覆盖而非追加目标模块，需先改成追加）。
+2. 按 C21 模式继续外移 core 里那 41 个 state-free 方法（visual repair bundle/context、prompt guardrail、analysis contract 等），预计可让 core 降到 ~1400 行。
+3. 行为变更类（本次明确不做）：P2-1 失败传播按依赖子树收窄、P2-2 httpx 迁移、P2-3 调试快照落盘。
+
+### 验证
+
+- 测试：基线 16 通过/2 失败 → 现在 **131 通过 / 0 失败**（新增 ~113 个用例）。
+- 每个 commit 前跑全量测试；搬移类 commit 额外做 symtable 未定义名扫描 + 逐函数实际调用（三次靠它抓到测试覆盖不到的 NameError）。
+- import 冒烟：`run_app` / `run_report_only` / `ReportFlow` 全部通过。
+- 未做端到端 `run_report_only` 冒烟（需真实数据目录、plan DB 与 LLM key）。

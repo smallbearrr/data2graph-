@@ -69,14 +69,31 @@ def summarize_text_to_limit(text: str, max_chars: int) -> str:
     return summarized[:max_chars]
 
 
+def parse_positive_int(raw: Any) -> Optional[int]:
+    """Parse a positive integer; returns None for invalid or non-positive input."""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 def extract_json_object(raw: str) -> Optional[Dict[str, Any]]:
-    """Extract first JSON object from string.
-    
-    Handles cases where JSON is embedded in larger text.
-    
+    """Extract the FIRST balanced JSON object from a string (brace scanning).
+
+    NOTE: this is one of several intentionally distinct strategies in the
+    codebase; do not merge them blindly:
+    - this version: whole-string parse, then first balanced ``{...}`` span
+      (brace counting, not string-aware);
+    - app/services/interpreter/report/report_json_contract.extract_json_object:
+      also strips markdown code fences and tries the OUTERMOST brace span --
+      preferred for parsing LLM output in report pipelines;
+    - FigureCritic._extract_json_object (figure_reference_gallery.py):
+      string-aware scanner that ignores braces inside JSON strings.
+
     Args:
         raw: Input string potentially containing JSON.
-        
+
     Returns:
         Parsed JSON object or None.
     """

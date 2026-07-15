@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
-from app.utils.env_utils import read_bool_env
+from app.utils.env_utils import read_bool_env, read_positive_int_env
 import logging
 
 logger = logging.getLogger(__name__)
@@ -903,20 +903,16 @@ class FigureReferenceRetriever:
 
 class FigureCritic:
     _read_bool_env = staticmethod(read_bool_env)
-
-    @staticmethod
-    def _read_positive_int_env(name: str, default: int) -> int:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        try:
-            value = int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
-        return value if value > 0 else default
+    _read_positive_int_env = staticmethod(read_positive_int_env)
 
     @staticmethod
     def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+        """String-aware JSON object scanner (ignores braces inside strings).
+
+        Deliberately distinct from text_utils.extract_json_object and
+        report_json_contract.extract_json_object -- see the docstring in
+        app/utils/text_utils.py for the strategy comparison.
+        """
         raw = str(text or "")
         if not raw.strip():
             return None

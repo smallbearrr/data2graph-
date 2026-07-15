@@ -37,7 +37,7 @@ from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.utils.env_utils import read_bool_env, read_positive_int_env
 from app.utils.llm_text_compressor import LLMTextCompressor
-from app.utils.text_utils import truncate_text, uniq_str_list
+from app.utils.text_utils import parse_positive_int, truncate_text, uniq_str_list
 from app.services.interpreter.research.deep_research_agent import DeepResearchAgent
 from pathlib import Path
 
@@ -264,13 +264,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         logger.info("Task type detection (rule): ANALYSIS (default)")
         return TaskType.ANALYSIS
 
-    @staticmethod
-    def _parse_positive_int(raw: str) -> Optional[int]:
-        try:
-            value = int(str(raw).strip())
-        except (TypeError, ValueError):
-            return None
-        return value if value > 0 else None
+    _parse_positive_int = staticmethod(parse_positive_int)
 
     def _parse_positive_int_env(self, env_name: str) -> Optional[int]:
         raw = os.getenv(env_name)

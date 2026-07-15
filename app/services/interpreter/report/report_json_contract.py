@@ -204,6 +204,13 @@ class ReportRepairContract(_ContractBaseModel):
 
 
 def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+    """Extract a JSON object from LLM output (fence-stripping + outermost span).
+
+    Deliberately distinct from text_utils.extract_json_object (first balanced
+    object) and FigureCritic._extract_json_object (string-aware scan) -- see
+    app/utils/text_utils.py for the strategy comparison. Prefer this version
+    for parsing report-pipeline LLM responses.
+    """
     raw = str(text or "").strip()
     if not raw:
         return None

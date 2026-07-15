@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.utils.env_utils import read_tristate_bool_env
+
 logger = logging.getLogger(__name__)
 
 
@@ -149,15 +151,7 @@ def export_report_to_latex(
     return manifest
 
 
-def _read_bool_env(name: str, *, default: bool) -> bool:
-    raw = str(os.getenv(name, "") or "").strip().lower()
-    if not raw:
-        return default
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    return default
+_read_bool_env = read_tristate_bool_env
 
 
 def _prepare_paths(output_root: Path) -> LatexExportPaths:

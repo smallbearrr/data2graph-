@@ -91,6 +91,22 @@ def read_fraction_env(name: str, default: float) -> float:
         return default
 
 
+def read_tristate_bool_env(name: str, *, default: bool) -> bool:
+    """Read a boolean env var where unrecognized values fall back to default.
+
+    Unlike read_bool_env (anything not truthy is False), this treats only an
+    explicit falsy token as False and returns the default for garbage input.
+    """
+    raw = str(read_env_raw(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def read_positive_int_env(name: str, default: Optional[int] = None) -> Optional[int]:
     """Read positive integer environment variable.
     

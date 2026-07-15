@@ -64,5 +64,31 @@ class SharedUtilEdgeCaseTests(unittest.TestCase):
         self.assertEqual(uniq_str_list(["b", "a", "b", "", None, "a"]), ["b", "a"])
 
 
+class DedupHelperTests(unittest.TestCase):
+    def test_parse_positive_int(self):
+        from app.utils.text_utils import parse_positive_int
+
+        self.assertEqual(parse_positive_int("42"), 42)
+        self.assertIsNone(parse_positive_int("0"))
+        self.assertIsNone(parse_positive_int("-3"))
+        self.assertIsNone(parse_positive_int("abc"))
+        self.assertIsNone(parse_positive_int(None))
+
+    def test_read_tristate_bool_env(self):
+        import os
+
+        from app.utils.env_utils import read_tristate_bool_env
+
+        name = "UNIT_TEST_TRISTATE_ENV"
+        cases = [("1", True), ("off", False), ("garbage", True), ("", True)]
+        for raw, expected in cases:
+            os.environ[name] = raw
+            try:
+                self.assertEqual(read_tristate_bool_env(name, default=True), expected, raw)
+            finally:
+                os.environ.pop(name, None)
+        self.assertFalse(read_tristate_bool_env(name, default=False))
+
+
 if __name__ == "__main__":
     unittest.main()

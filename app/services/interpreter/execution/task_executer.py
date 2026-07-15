@@ -31,11 +31,7 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskExecutionResult,
     TaskType,
 )
-from app.services.interpreter.prompts.task_executer import (
-    TASK_TYPE_SYSTEM_PROMPT,
-    TASK_TYPE_USER_PROMPT_TEMPLATE,
-    TEXT_TASK_PROMPT_TEMPLATE,
-)
+from app.services.interpreter.prompts.task_executer import TEXT_TASK_PROMPT_TEMPLATE
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.utils.env_utils import read_bool_env, read_positive_int_env
@@ -65,7 +61,12 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         venv_path: Optional[str] = None,
         readme_filenames: Optional[List[str]] = None
     ):
-        """Initialize task executor."""
+        """Initialize task executor.
+
+        Note: docker_image, docker_timeout, interpreter_type, and venv_path are
+        deprecated no-ops kept for call-site compatibility; the analysis backend
+        is fixed to ACPX on this branch.
+        """
         context = ExecutionContextBuilder(
             data_file_paths=data_file_paths,
             data_dir=data_dir,
@@ -124,7 +125,6 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             f" ({self.acpx_agent_name})" if self.code_executor_backend == "acpx" and self.acpx_agent_name else "",
         )
         self.interpreter_type = "acpx"
-        del docker_image, docker_timeout, interpreter_type, venv_path
         logger.info(
             "TaskExecutor initialized | interpreter=%s | data_dir=%s | output_dir=%s",
             self.interpreter_type,
@@ -148,7 +148,13 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         task_type: TaskType,
         is_visualization: bool = False,
     ) -> Tuple[List[str], str, Dict[str, Any]]:
+        """Per-task skill injection is currently disabled; skills load via CrewAI only.
+
+        Kept as an interface so callers and the skill_selection trace fields in
+        TaskExecutionResult / node_output.json stay stable.
+        """
         del task_title, task_description, task_type, is_visualization
+        logger.debug("Per-task skill injection disabled (crewai_skills_only selector).")
         return [], "", {
             "selector": "crewai_skills_only",
             "selected_skill_ids": [],
@@ -212,50 +218,26 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
             logger.warning(f"Failed to extract README path hints via LLM: {e}")
             return ""
 
+    _REPORT_TASK_MARKERS = (
+        "experimental results section",
+        "final report",
+        "write report",
+        "report section",
+    )
+
     def _analyze_task_type(self, task_title: str, task_description: str) -> TaskType:
-        """Default ordinary nodes to analysis; report remains explicitly forced."""
-        datasets_summary = self._format_datasets_summary()
-        user_prompt = TASK_TYPE_USER_PROMPT_TEMPLATE.format(
-            datasets_info=datasets_summary,
-            task_title=task_title,
-            task_description=task_description
-        )
-        
-        full_prompt = f"{TASK_TYPE_SYSTEM_PROMPT}\n\n{user_prompt}"
-        
-        try:
-            response = self.llm_service.chat(prompt=full_prompt)
-            response_text = response.strip()
-            
-            # Try parsing JSON directly from model output.
-            import json
-            
-            # Strip markdown fences if present.
-            if response_text.startswith("```"):
-                lines = response_text.splitlines()
-                if lines: lines.pop(0)
-                if lines and lines[-1].strip() == "```":
-                    lines.pop()
-                response_text = "\n".join(lines).strip()
-            
-            # Locate JSON object boundaries.
-            start = response_text.find("{")
-            end = response_text.rfind("}")
-            if start != -1 and end != -1:
-                json_str = response_text[start:end+1]
-                result = json.loads(json_str)
-                task_type_str = str(result.get("task_type", "analysis")).strip().lower()
+        """Rule-based task-type detection.
 
-                if task_type_str == "report":
-                    logger.info("Task type detection (LLM): REPORT")
-                    return TaskType.REPORT
-                logger.info("Task type detection (LLM): ANALYSIS")
-                return TaskType.ANALYSIS
-
-        except Exception as e:
-            logger.warning("Task type detection via LLM failed (%s); defaulting to ANALYSIS.", e)
-
-        logger.info("Task type detection: ANALYSIS (default)")
+        The plan executor always forces the task type per node metadata, so
+        this only serves direct callers (e.g. the execute_task helper). The
+        previous LLM round-trip added latency/cost for a decision that is
+        deterministic in practice.
+        """
+        text = f"{task_title}\n{task_description}".lower()
+        if any(marker in text for marker in self._REPORT_TASK_MARKERS):
+            logger.info("Task type detection (rule): REPORT")
+            return TaskType.REPORT
+        logger.info("Task type detection (rule): ANALYSIS (default)")
         return TaskType.ANALYSIS
 
     @staticmethod

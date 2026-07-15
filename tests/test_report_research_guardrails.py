@@ -54,7 +54,9 @@ class _FailingLLM:
 
 
 class ReportResearchGuardrailTests(unittest.TestCase):
-    def test_plan_executor_skip_llm_compression_defaults_to_full_text_passthrough(self):
+    def test_plan_executor_skip_llm_compression_truncates_without_llm_call(self):
+        # P0-1: skipping LLM compression must never call the LLM, but it must
+        # still enforce max_chars via hard truncation (no full-text passthrough).
         previous = os.environ.pop("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", None)
         try:
             executor = PlanExecutorInterpreter.__new__(PlanExecutorInterpreter)
@@ -63,13 +65,14 @@ class ReportResearchGuardrailTests(unittest.TestCase):
             executor.llm_service = _FailingLLM()
             text = "important context " * 1000
 
-            self.assertEqual(executor._trim_text(text, max_chars=20), text)
+            result = executor._trim_text(text, max_chars=20)
+            self.assertLessEqual(len(result), 20)
             self.assertFalse(executor.llm_service.called)
         finally:
             if previous is not None:
                 os.environ["PLAN_EXECUTOR_SKIP_LLM_COMPRESSION"] = previous
 
-    def test_task_executor_skip_llm_compression_defaults_to_full_text_passthrough(self):
+    def test_task_executor_skip_llm_compression_truncates_without_llm_call(self):
         previous = os.environ.pop("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", None)
         try:
             executor = TaskExecutor.__new__(TaskExecutor)
@@ -77,7 +80,8 @@ class ReportResearchGuardrailTests(unittest.TestCase):
             executor.llm_service = _FailingLLM()
             text = "report evidence " * 1000
 
-            self.assertEqual(executor._trim_text(text, max_chars=20), text)
+            result = executor._trim_text(text, max_chars=20)
+            self.assertLessEqual(len(result), 20)
             self.assertFalse(executor.llm_service.called)
         finally:
             if previous is not None:

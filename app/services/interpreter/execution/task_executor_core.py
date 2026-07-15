@@ -20,6 +20,12 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskType,
 )
 from app.config import env_flags
+from app.services.interpreter.execution import (
+    error_classification,
+    metric_plan_support,
+    plot_inference,
+    visual_repair_support,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,29 +33,38 @@ logger = logging.getLogger(__name__)
 class TaskExecutorCoreMixin:
     """Shared TaskExecutor helpers for CrewAI-oriented code execution and retrieval."""
 
-    _SCIENTIFIC_COLOR_STYLE_CONTRACT = (
-        "Use a low-saturation cool-toned scientific color style, with only one restrained "
-        "warm accent color for highlighting key results. Avoid rainbow palettes, neon colors, "
-        "highly saturated colors, and decorative color schemes."
-    )
+    # Pure helpers live in dedicated modules; these bindings keep the
+    # historical self._x(...) call sites working unchanged.
 
-    _COMPLEX_VISUAL_TYPES = {
-        "matrix-link-composite",
-        "circos",
-        "chord",
-        "network",
-        "pathway-network",
-        "sankey",
-        "alluvial",
-        "parallel-sets",
-        "clustered-matrix",
-        "upset",
-        "hierarchy",
-        "multivariate",
-        "spatial-genomic-track",
-        "temporal-flow",
-        "composite",
-    }
+    _parse_error_category_token = staticmethod(error_classification._parse_error_category_token)
+    _classify_execution_error_text = staticmethod(error_classification._classify_execution_error_text)
+    _decide_retry_action = staticmethod(error_classification._decide_retry_action)
+    _clamp_timeout_seconds = staticmethod(error_classification._clamp_timeout_seconds)
+    _next_timeout_from_ladder = staticmethod(error_classification._next_timeout_from_ladder)
+    _text_has_any = staticmethod(plot_inference._text_has_any)
+    _scientific_color_style_contract = staticmethod(plot_inference._scientific_color_style_contract)
+    _normalize_complex_visual_type = staticmethod(plot_inference._normalize_complex_visual_type)
+    _infer_complex_visual_type = staticmethod(plot_inference._infer_complex_visual_type)
+    _complex_visual_goal = staticmethod(plot_inference._complex_visual_goal)
+    _plot_family_for_complex_visual_type = staticmethod(plot_inference._plot_family_for_complex_visual_type)
+    _complex_visual_contract_block = staticmethod(plot_inference._complex_visual_contract_block)
+    _looks_like_plotting_task_text = staticmethod(plot_inference._looks_like_plotting_task_text)
+    _infer_plot_family = staticmethod(plot_inference._infer_plot_family)
+    _infer_plot_goal = staticmethod(plot_inference._infer_plot_goal)
+    _infer_visualization_role = staticmethod(plot_inference._infer_visualization_role)
+    _normalize_figure_budget = staticmethod(plot_inference._normalize_figure_budget)
+    _extract_metric_names = staticmethod(metric_plan_support._extract_metric_names)
+    _is_metric_task_generic = staticmethod(metric_plan_support._is_metric_task_generic)
+    _infer_metric_family = staticmethod(metric_plan_support._infer_metric_family)
+    _build_metric_input_signature = staticmethod(metric_plan_support._build_metric_input_signature)
+    _metric_plan_to_prompt_block = staticmethod(metric_plan_support._metric_plan_to_prompt_block)
+    _code_contains_metric_recompute_signal = staticmethod(metric_plan_support._code_contains_metric_recompute_signal)
+    _visual_repair_is_raster_image = staticmethod(visual_repair_support._visual_repair_is_raster_image)
+    _build_figure_critic_retry_guidance = staticmethod(visual_repair_support._build_figure_critic_retry_guidance)
+    _looks_like_visual_quality_audit_task_text = staticmethod(visual_repair_support._looks_like_visual_quality_audit_task_text)
+
+
+
 
     _COMPLEX_VISUAL_PLOT_FAMILIES = {
         "composite",
@@ -58,156 +73,12 @@ class TaskExecutorCoreMixin:
         "pathway-network",
     }
 
-    @classmethod
-    def _scientific_color_style_contract(cls) -> str:
-        return cls._SCIENTIFIC_COLOR_STYLE_CONTRACT
 
-    @classmethod
-    def _normalize_complex_visual_type(cls, value: Any) -> Optional[str]:
-        normalized = str(value or "").strip().lower().replace("_", "-")
-        aliases = {
-            "matrix-link": "matrix-link-composite",
-            "matrix-network": "matrix-link-composite",
-            "correlation-network": "matrix-link-composite",
-            "mantel": "matrix-link-composite",
-            "chord-diagram": "chord",
-            "sankey-diagram": "sankey",
-            "alluvial-diagram": "alluvial",
-            "parallel-categories": "parallel-sets",
-            "clustermap": "clustered-matrix",
-            "clustered-heatmap": "clustered-matrix",
-            "set-overlap": "upset",
-            "upset-plot": "upset",
-            "tree": "hierarchy",
-            "sunburst": "hierarchy",
-            "treemap": "hierarchy",
-            "circle-packing": "hierarchy",
-            "parallel-coordinates": "multivariate",
-            "radar": "multivariate",
-            "spider": "multivariate",
-            "bubble-matrix": "multivariate",
-            "genomic-track": "spatial-genomic-track",
-            "genome-track": "spatial-genomic-track",
-            "streamgraph": "temporal-flow",
-            "river": "temporal-flow",
-        }
-        normalized = aliases.get(normalized, normalized)
-        return normalized if normalized in cls._COMPLEX_VISUAL_TYPES else None
 
-    @staticmethod
-    def _text_has_any(text: str, tokens: tuple[str, ...]) -> bool:
-        return any(token in text for token in tokens)
 
-    @classmethod
-    def _infer_complex_visual_type(cls, *parts: str) -> Optional[str]:
-        text = "\n".join(str(part or "") for part in parts).lower()
-        if not text.strip():
-            return None
-        if cls._text_has_any(text, ("mantel", "matrix-link", "matrix link", "correlation network")):
-            return "matrix-link-composite"
-        if cls._text_has_any(
-            text,
-            ("correlation matrix", "distance matrix", "pairwise matrix", "association matrix"),
-        ) and cls._text_has_any(text, ("arc", "arcs", "link", "links", "edge", "edges", "network", "relationship")):
-            return "matrix-link-composite"
-        if cls._text_has_any(text, ("circos", "circular genome", "circular genomic", "ribbon plot")):
-            return "circos"
-        if cls._text_has_any(text, ("chord diagram", "chord plot")):
-            return "chord"
-        if cls._text_has_any(text, ("sankey", "alluvial", "parallel sets", "parallel categories", "flow diagram")):
-            if "parallel" in text:
-                return "parallel-sets"
-            if "alluvial" in text:
-                return "alluvial"
-            return "sankey"
-        if cls._text_has_any(text, ("source", "target")) and (
-            cls._text_has_any(text, ("flow", "transition", "stage", "stages"))
-            or (
-                cls._text_has_any(text, ("value", "weight"))
-                and cls._text_has_any(text, ("sankey", "alluvial", "flow"))
-            )
-        ):
-            return "sankey"
-        if cls._text_has_any(text, ("edge list", "edges", "node", "nodes", "network", "graph topology", "interaction")):
-            return "pathway-network" if cls._text_has_any(text, ("pathway", "gene", "protein")) else "network"
-        if cls._text_has_any(text, ("clustermap", "clustered heatmap", "dendrogram", "annotation track", "sample x feature", "sample-by-feature")):
-            return "clustered-matrix"
-        if cls._text_has_any(text, ("upset", "set overlap", "set intersection", "multiple sets", "set membership")):
-            return "upset"
-        if cls._text_has_any(text, ("parent-child", "parent child", "taxonomy", "hierarchy", "hierarchical", "sunburst", "treemap", "circle packing")):
-            return "hierarchy"
-        if cls._text_has_any(text, ("parallel coordinates", "radar", "spider", "bubble matrix", "multivariate")):
-            return "multivariate"
-        if cls._text_has_any(text, ("chromosome", "genomic interval", "genome track", "genomic track", "sv link", "structural variant")):
-            return "spatial-genomic-track"
-        if cls._text_has_any(text, ("streamgraph", "river plot", "temporal flow", "timeline with dependencies", "gantt")):
-            return "temporal-flow"
-        if cls._text_has_any(text, ("cluster membership", "membership heatmap")) and cls._text_has_any(text, ("matrix", "heatmap", "network")):
-            return "clustered-matrix"
-        if cls._text_has_any(text, ("multi-panel", "multipanel", "integrated figure", "composite figure")) and cls._text_has_any(
-            text,
-            ("matrix", "network", "flow", "hierarchy", "genomic", "set", "multivariate"),
-        ):
-            return "composite"
-        return None
 
-    @classmethod
-    def _complex_visual_goal(cls, complex_visual_type: str) -> str:
-        goals = {
-            "matrix-link-composite": "Combine a matrix-like association view with explicit relationship arcs or links so pairwise structure and highlighted associations can be read together.",
-            "circos": "Show ordered sectors with sparse explicit links or tracks without inventing unsupported circular relationships.",
-            "chord": "Show weighted pairwise flows or relationships between sectors with readable ribbons or arcs.",
-            "network": "Expose explicit entity relationships using node-link structure rather than reducing the result to isolated bars.",
-            "pathway-network": "Connect biological entities or pathways into a readable mechanism-oriented relationship view.",
-            "sankey": "Show source-target-value flow across stages or categories with widths mapped to observed quantities.",
-            "alluvial": "Show category transitions across stages while preserving group continuity.",
-            "parallel-sets": "Show multi-dimensional categorical flow or overlap across ordered categorical dimensions.",
-            "clustered-matrix": "Show high-dimensional matrix structure with clustering or annotation tracks when supported.",
-            "upset": "Show multi-set intersections without collapsing overlap structure into stacked bars.",
-            "hierarchy": "Show nested taxonomy or containment structure with area, radial, or tree layout.",
-            "multivariate": "Show multi-metric profiles across entities without reducing them to a single grouped bar chart.",
-            "spatial-genomic-track": "Show genomic, spatial, or interval structure with position-aware tracks and links.",
-            "temporal-flow": "Show time/stage-dependent flow or dependency structure beyond a simple trend line.",
-            "composite": "Integrate multiple linked views into one coherent report figure where each panel shares a common claim.",
-        }
-        return goals.get(str(complex_visual_type or "").strip().lower(), goals["composite"])
 
-    @classmethod
-    def _plot_family_for_complex_visual_type(cls, complex_visual_type: Optional[str]) -> Optional[str]:
-        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
-        if normalized_type == "chord":
-            return "circos"
-        if normalized_type in {"circos", "network", "pathway-network"}:
-            return normalized_type
-        if normalized_type:
-            return "composite"
-        return None
 
-    @classmethod
-    def _complex_visual_contract_block(
-        cls,
-        *,
-        complex_visual_type: Optional[str],
-        complex_visual_required: Optional[bool],
-        complex_visual_rationale: str = "",
-    ) -> str:
-        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
-        if not normalized_type and not complex_visual_required:
-            return ""
-        normalized_type = normalized_type or "composite"
-        required_text = "yes" if complex_visual_required is not False else "recommended when supported"
-        rationale = str(complex_visual_rationale or "").strip() or cls._complex_visual_goal(normalized_type)
-        return "\n".join(
-            [
-                "## Complex Visualization Contract",
-                f"- Complex visual required: {required_text}",
-                f"- Complex visual type: {normalized_type}",
-                f"- Data-grounded rationale: {rationale}",
-                "- The requirement is structural: it must use relation, matrix-link, flow, hierarchy, genomic/spatial, set-overlap, clustered-matrix, or multivariate structure.",
-                "- Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not count as complex visualizations by themselves.",
-                "- Do not invent links, sectors, hierarchy, genomic positions, set memberships, or flow transitions. If the upstream data do not support the requested structure, state that limitation and choose the closest honest complex alternative.",
-            ]
-        )
 
     @staticmethod
     def _normalize_local_path_text(value: str) -> str:
@@ -235,9 +106,6 @@ class TaskExecutorCoreMixin:
             logger.debug("_default_workspace_directory: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(self.output_dir))
 
-    @staticmethod
-    def _clamp_timeout_seconds(value: int, *, lower: int, upper: int) -> int:
-        return max(lower, min(upper, int(value)))
 
     def _build_timeout_ladder(self, *, default_timeout: int, max_timeout: int) -> List[int]:
         raw = env_flags.code_exec_timeout_ladder()
@@ -256,12 +124,6 @@ class TaskExecutorCoreMixin:
             ladder.append(max_timeout)
         return sorted(set(ladder))
 
-    @staticmethod
-    def _next_timeout_from_ladder(current: int, ladder: List[int]) -> Optional[int]:
-        for value in sorted(set(int(x) for x in ladder if int(x) > 0)):
-            if value > current:
-                return value
-        return None
 
     def _llm_estimate_runtime_seconds(
         self,
@@ -1059,22 +921,6 @@ Context:
                     )
         return "\n".join(lines).strip()
 
-    @staticmethod
-    def _parse_error_category_token(
-        token: str,
-    ) -> Optional[ExecutionErrorCategory]:
-        text = str(token or "").strip().lower()
-        if not text:
-            return None
-        try:
-            return ExecutionErrorCategory(text)
-        except ValueError:
-            text = text.replace("-", "_").upper()
-            try:
-                return ExecutionErrorCategory[text]
-            except Exception as exc:
-                logger.debug("_parse_error_category_token: suppressed error: %s", exc)
-                return None
 
     def _parse_category_set_env(
         self, env_name: str
@@ -1176,129 +1022,7 @@ Context:
         )
         return policy
 
-    def _classify_execution_error_text(
-        self,
-        *,
-        status: str,
-        error_text: str,
-        output_text: str = "",
-    ) -> ExecutionErrorCategory:
-        normalized_status = str(status or "").lower()
-        merged_text = f"{str(error_text or '').lower()}\n{str(output_text or '').lower()}"
 
-        if normalized_status == "timeout" or any(
-            key in merged_text
-            for key in (
-                "timed out",
-                "timeout",
-                "deadline exceeded",
-                "context deadline exceeded",
-            )
-        ):
-            return ExecutionErrorCategory.TIMEOUT
-
-        if any(
-            key in merged_text
-            for key in (
-                "permissionerror",
-                "permission denied",
-                "operation not permitted",
-                "read-only file system",
-                "authenticationerror",
-                "unauthorized",
-                "forbidden",
-                "access denied",
-                "insufficient permissions",
-                "invalid x-api-key",
-                "invalid api key",
-                "incorrect api key",
-                "api key is invalid",
-                "expired api key",
-                "usage_limit_exceeded",
-                "you've hit your usage limit",
-                "quota exceeded",
-                "rate limit exceeded",
-                "insufficient_quota",
-            )
-        ):
-            return ExecutionErrorCategory.PERMISSION
-
-        if any(
-            key in merged_text
-            for key in (
-                "syntaxerror",
-                "indentationerror",
-                "taberror",
-                "invalid syntax",
-            )
-        ):
-            return ExecutionErrorCategory.SYNTAX
-
-        if any(
-            key in merged_text
-            for key in (
-                "modulenotfounderror",
-                "no module named",
-                "importerror",
-                "cannot import name",
-            )
-        ):
-            return ExecutionErrorCategory.MISSING_DEPENDENCY
-
-        if any(
-            key in merged_text
-            for key in (
-                "filenotfounderror",
-                "no such file or directory",
-                "path does not exist",
-                "notadirectoryerror",
-                "isadirectoryerror",
-            )
-        ):
-            return ExecutionErrorCategory.DATA_PATH
-
-        shape_patterns = [
-            r"\bkeyerror\b",
-            r"\bindexerror\b",
-            r"length mismatch",
-            r"shape",
-            r"columns? not found",
-            r"could not convert",
-            r"broadcast",
-        ]
-        if any(re.search(pattern, merged_text) for pattern in shape_patterns):
-            return ExecutionErrorCategory.DATA_SHAPE
-
-        if normalized_status in {"failed", "error"}:
-            return ExecutionErrorCategory.RUNTIME
-        return ExecutionErrorCategory.UNKNOWN
-
-    def _decide_retry_action(
-        self,
-        *,
-        policy: TaskExecutionPolicy,
-        category: ExecutionErrorCategory,
-        attempt: int,
-        has_rethink_handler: bool,
-    ) -> RetryAction:
-        if attempt >= policy.max_attempts:
-            return RetryAction.STOP
-
-        if category in policy.non_retryable_categories:
-            return RetryAction.STOP
-
-        category_limit = policy.category_attempt_limits.get(category, policy.max_attempts)
-        category_limit = max(1, min(category_limit, policy.max_attempts))
-        if attempt >= category_limit:
-            return RetryAction.STOP
-
-        if has_rethink_handler and category in policy.force_rethink_categories:
-            return RetryAction.RETHINK
-
-        if has_rethink_handler and attempt >= policy.max_fix_attempts:
-            return RetryAction.RETHINK
-
-        return RetryAction.FIX
 
     def _is_plotting_task(
         self,
@@ -1316,112 +1040,9 @@ Context:
             task_description=task_description,
         )
 
-    @staticmethod
-    def _looks_like_plotting_task_text(
-        *,
-        task_title: str,
-        task_description: str,
-    ) -> bool:
-        text = f"{task_title}\n{task_description}".lower()
-        plotting_tokens = [
-            "plot",
-            "chart",
-            "figure",
-            "visualization",
-            "visualisation",
-            "graph",
-            "scatter",
-            "volcano",
-            "heatmap",
-            "histogram",
-            "density",
-            "bar chart",
-            "line chart",
-            "boxplot",
-            "violin",
-            "pca",
-            "principal component",
-            "umap",
-            "tsne",
-            "t-sne",
-            "confusion matrix",
-            "calibration",
-            "scree",
-            "network",
-            "circos",
-            "chord",
-            "circular",
-            "benchmark",
-            "comparison plot",
-        ]
-        return any(token in text for token in plotting_tokens)
 
-    @staticmethod
-    def _extract_metric_names(task_title: str, task_description: str) -> List[str]:
-        text = f"{task_title}\n{task_description}".lower()
-        token_map = {
-            "ari": r"\bari\b|adjusted rand",
-            "nmi": r"\bnmi\b|normalized mutual",
-            "auc": r"\bauc\b|roc[-\s]?auc",
-            "f1": r"\bf1\b|f1[-\s]?score",
-            "accuracy": r"\baccuracy\b",
-            "precision": r"\bprecision\b",
-            "recall": r"\brecall\b",
-            "silhouette": r"\bsilhouette\b",
-            "mse": r"\bmse\b|mean squared error",
-            "rmse": r"\brmse\b|root mean squared error",
-            "mae": r"\bmae\b|mean absolute error",
-            "r2": r"\br2\b|r-squared|r squared",
-            "pearson": r"\bpearson\b",
-            "spearman": r"\bspearman\b",
-            "logloss": r"\blog[-\s]?loss\b",
-        }
-        names: List[str] = []
-        seen: Set[str] = set()
-        for metric_name, pattern in token_map.items():
-            if re.search(pattern, text, flags=re.IGNORECASE):
-                if metric_name not in seen:
-                    seen.add(metric_name)
-                    names.append(metric_name)
 
-        generic_stop = {
-            "score",
-            "scores",
-            "metric",
-            "metrics",
-            "result",
-            "results",
-            "value",
-            "values",
-            "comparison",
-            "baseline",
-        }
-        for match in re.finditer(r"\b([a-z][a-z0-9_]{2,24})\s*(?:score|metric)s?\b", text):
-            token = str(match.group(1) or "").strip().lower()
-            if not token or token in generic_stop:
-                continue
-            if token not in seen:
-                seen.add(token)
-                names.append(token)
 
-        if not names and re.search(r"\b(metric|score|evaluate|evaluation)\b", text):
-            names.append("metric")
-        return names[:6]
-
-    @classmethod
-    def _is_metric_task_generic(cls, task_title: str, task_description: str) -> bool:
-        return len(cls._extract_metric_names(task_title, task_description)) > 0
-
-    @staticmethod
-    def _infer_metric_family(metric_names: List[str]) -> str:
-        names = {str(x or "").strip().lower() for x in (metric_names or [])}
-        if names.intersection({"ari", "nmi", "silhouette"}):
-            return "clustering"
-        if names.intersection({"auc", "f1", "accuracy", "precision", "recall", "logloss"}):
-            return "classification"
-        if names.intersection({"mse", "rmse", "mae", "r2", "pearson", "spearman"}):
-            return "regression"
-        return "other"
 
     def _extract_metric_input_candidates(
         self,
@@ -1457,20 +1078,6 @@ Context:
             _append_paths([Path(meta.file_path).as_posix() for meta in (self.metadata_list or [])[:max_paths]])
         return candidates[:max_paths]
 
-    @staticmethod
-    def _build_metric_input_signature(metric_names: List[str], input_paths: List[str]) -> str:
-        seed_obj = {
-            "metric_names": sorted({str(x).strip().lower() for x in (metric_names or []) if str(x).strip()}),
-            "input_paths": sorted(
-                {
-                    str(path).strip().replace("\\", "/").lower()
-                    for path in (input_paths or [])
-                    if str(path).strip()
-                }
-            ),
-        }
-        seed_text = json.dumps(seed_obj, ensure_ascii=False, sort_keys=True)
-        return hashlib.sha1(seed_text.encode("utf-8")).hexdigest()[:16]
 
     def _find_reusable_metric_plan(
         self,
@@ -1525,21 +1132,6 @@ Context:
 
         return _pick(candidates) or _pick(family_fallback) or _pick(metric_fallback)
 
-    @staticmethod
-    def _metric_plan_to_prompt_block(metric_plan: Dict[str, Any]) -> str:
-        if not isinstance(metric_plan, dict) or not metric_plan:
-            return ""
-        try:
-            plan_json = json.dumps(metric_plan, ensure_ascii=False, indent=2)
-        except Exception:
-            plan_json = str(metric_plan)
-        return (
-            "## Metric Plan (Reuse First)\n"
-            "A previous metric pipeline is available. Prefer reusing it for consistency.\n"
-            "If you intentionally change any preprocessing/reduction/clustering/score parameters, "
-            "you MUST explain the change in code comments and ensure outputs remain reproducible.\n\n"
-            f"{plan_json}"
-        )
 
     def _draft_metric_plan(
         self,
@@ -2049,24 +1641,6 @@ Rules:
                 collided.append(path)
         return collided
 
-    @staticmethod
-    def _code_contains_metric_recompute_signal(code: str) -> bool:
-        text = str(code or "").lower()
-        if not text.strip():
-            return False
-        patterns = [
-            r"\badjusted_rand_score\b",
-            r"\bnormalized_mutual_info_score\b",
-            r"\bsilhouette_score\b",
-            r"\bkmeans\b",
-            r"\bdbscan\b",
-            r"\bagglomerativeclustering\b",
-            r"\bspectralclustering\b",
-            r"\bmini_batch_kmeans\b",
-            r"\bpca\s*\(",
-            r"\bfit_predict\s*\(",
-        ]
-        return any(re.search(pattern, text) for pattern in patterns)
 
     def _validate_structured_reuse_plan_on_success(
         self,
@@ -2110,133 +1684,9 @@ Rules:
         # bootstrap mode: do not enforce hard failure to avoid false positives.
         return None
 
-    @staticmethod
-    def _infer_plot_family(
-        task_title: str,
-        task_description: str,
-        subtask_results: str = "",
-    ) -> str:
-        text = f"{task_title}\n{task_description}\n{subtask_results}".lower()
-        complex_family = TaskExecutorCoreMixin._plot_family_for_complex_visual_type(
-            TaskExecutorCoreMixin._infer_complex_visual_type(text)
-        )
-        if complex_family:
-            return complex_family
-        if "volcano" in text:
-            return "volcano"
-        if any(token in text for token in ["pca", "principal component", "umap", "tsne", "t-sne", "embedding", "projection"]):
-            return "embedding"
-        if any(token in text for token in ["confusion matrix", "confusion"]):
-            return "confusion-matrix"
-        if any(token in text for token in ["calibration", "reliability", "confidence vs", "confidence-versus"]):
-            return "calibration"
-        if any(token in text for token in ["effect size", "effect-size", "odds ratio", "beta coefficient", "fold change"]):
-            return "effect-size"
-        if any(token in text for token in ["circos", "chord diagram", "circular genome", "circular genomic", "synteny", "ribbon plot"]):
-            return "circos"
-        if any(token in text for token in ["network", "graph topology", "pathway network", "interaction"]):
-            return "pathway-network" if any(token in text for token in ["pathway", "gene", "protein"]) else "network"
-        if any(token in text for token in ["composition", "proportion", "fraction", "percentage breakdown"]):
-            return "composition"
-        if any(token in text for token in ["missingness", "missing data", "missing value", "retained", "dropped"]):
-            return "missingness"
-        if any(token in text for token in ["coverage", "depth", "hit coverage", "sample coverage"]):
-            return "coverage"
-        if any(token in text for token in ["quality control", "quality-control", "qc", "diagnostic"]):
-            return "quality-control"
-        if any(token in text for token in ["heatmap", "matrix", "confusion matrix", "correlation matrix"]):
-            return "heatmap"
-        if any(token in text for token in ["trajectory", "trend", "time series", "epoch", "iteration", "over time"]):
-            return "line"
-        if any(token in text for token in ["scatter", "correlation", "relationship", "umap", "tsne", "pca", "volcano"]):
-            return "scatter"
-        if any(token in text for token in ["distribution", "histogram", "density", "violin", "boxplot", "box plot"]):
-            return "distribution"
-        if any(token in text for token in ["pathway", "gene set", "enrichment", "rank", "top features", "top genes"]):
-            return "ranked-comparison"
-        if any(token in text for token in ["compare", "comparison", "benchmark", "ablation", "method", "methods"]):
-            return "comparison"
-        return "comparison"
 
-    @staticmethod
-    def _infer_plot_goal(
-        *,
-        plot_family: str,
-        task_title: str,
-        task_description: str,
-    ) -> str:
-        text = f"{task_title}\n{task_description}".lower()
-        if plot_family == "volcano":
-            return "Separate statistically strong differential signals from background points with explicit effect-size and significance thresholds."
-        if plot_family == "embedding":
-            return "Show sample or entity separation in a low-dimensional projection while preserving group labels and outliers."
-        if plot_family == "confusion-matrix":
-            return "Expose error structure across classes or contexts rather than reporting only aggregate accuracy."
-        if plot_family == "calibration":
-            return "Show whether confidence or probability estimates align with observed correctness."
-        if plot_family == "effect-size":
-            return "Highlight effect magnitude, direction, and uncertainty for the strongest signals."
-        if plot_family == "pathway-network":
-            return "Connect ranked biological entities or pathways into an interpretable mechanism-oriented view."
-        if plot_family == "composite":
-            return "Create an integrated complex scientific figure that links matrix, relationship, flow, hierarchy, genomic, or multivariate structure to one report claim."
-        if plot_family == "composition":
-            return "Show relative composition across groups without hiding small but meaningful categories."
-        if plot_family == "missingness":
-            return "Make missing data, filtering, and retained sample structure explicit for quality assessment."
-        if plot_family == "coverage":
-            return "Show how evidence or hit coverage is distributed across the analyzed entities."
-        if plot_family == "quality-control":
-            return "Surface data-quality diagnostics that affect trust in the downstream results."
-        if plot_family == "network":
-            return "Show relationships among entities while keeping node and edge semantics readable."
-        if plot_family == "circos":
-            return "Show circular genomic/entity relationships with ordered sectors, readable tracks, and sparse explicit links."
-        if plot_family == "heatmap":
-            return "Expose a matrix-like signal pattern while preserving exact local differences."
-        if plot_family == "line":
-            return "Show a trend over an ordered axis and make cross-series changes easy to compare."
-        if plot_family == "scatter":
-            return "Reveal relationships, gradients, or cluster separation without hiding point density."
-        if plot_family == "distribution":
-            return "Communicate spread, skew, and outliers rather than only central tendency."
-        if plot_family == "ranked-comparison":
-            if any(token in text for token in ["pathway", "gene set", "enrichment"]):
-                return "Highlight the ordering and effect size of top bioinformatics hits with readable labels and an explicit ranking metric."
-            return "Compare ranked entities clearly and emphasize the top signal without clutter."
-        return "Compare methods or groups cleanly and make the main ranking or contrast immediately obvious."
 
-    @staticmethod
-    def _infer_visualization_role(
-        *,
-        task_title: str,
-        task_description: str,
-        plot_family: str = "",
-    ) -> str:
-        text = f"{task_title}\n{task_description}\n{plot_family}".lower()
-        if any(token in text for token in ["missingness", "quality", "qc", "filter", "retained", "dropped", "diagnostic"]):
-            return "quality-control"
-        if any(token in text for token in ["rank", "top ", "feature importance", "pathway", "enrichment", "gene set"]):
-            return "ranking"
-        if any(token in text for token in ["confidence", "calibration", "error", "uncertainty", "confusion"]):
-            return "uncertainty"
-        if any(token in text for token in ["network", "mechanism", "pathway network", "interaction"]):
-            return "mechanism"
-        if any(token in text for token in ["circos", "chord", "circular genome", "synteny", "ribbon"]):
-            return "mechanism"
-        if any(token in text for token in ["overview", "distribution", "composition", "sample", "cohort", "pca", "embedding"]):
-            return "data-overview"
-        if any(token in text for token in ["result", "differential", "association", "performance", "benchmark", "effect"]):
-            return "core-result"
-        return "supporting-evidence"
 
-    @staticmethod
-    def _normalize_figure_budget(value: Any, *, default: int = 2) -> int:
-        try:
-            parsed = int(value) if value is not None and str(value).strip() else default
-        except (TypeError, ValueError):
-            parsed = default
-        return max(1, min(3, parsed))
 
     def _infer_figure_budget(
         self,
@@ -2398,21 +1848,6 @@ Rules:
         context["reference_visual_patterns"] = list(context.get("reference_visual_patterns") or [])[:6]
         return context
 
-    @staticmethod
-    def _build_figure_critic_retry_guidance(figure_critic_summary: Dict[str, Any]) -> str:
-        issues = [str(item).strip() for item in list(figure_critic_summary.get("critic_issues") or []) if str(item).strip()]
-        revised_plot_spec = str(figure_critic_summary.get("revised_plot_spec") or "").strip()
-        if not issues and not revised_plot_spec:
-            return ""
-        lines = ["## Figure Critique Guidance"]
-        if issues:
-            lines.append("- Critique issues:")
-            lines.extend(f"  - {issue}" for issue in issues[:8])
-        if revised_plot_spec:
-            lines.append("- Revised plot spec:")
-            lines.append(revised_plot_spec)
-        lines.append("- Regenerate the figure artifacts accordingly while keeping the final response JSON-only.")
-        return "\n".join(lines)
 
     def _resolve_visual_repair_path(self, path_text: str) -> Optional[Path]:
         normalized = self._normalize_path_text(str(path_text or ""))
@@ -2556,9 +1991,6 @@ Rules:
             )
         return selected
 
-    @staticmethod
-    def _visual_repair_is_raster_image(path_text: str) -> bool:
-        return str(path_text or "").strip().lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
 
     def _visual_repair_paths_match(self, left: str, right: str) -> bool:
         left_norm = self._normalize_path_text(str(left or "")).strip()
@@ -3321,50 +2753,6 @@ Repair context:
             )
         return f"{guidance}\n\n" + "\n".join(extra)
 
-    @staticmethod
-    def _looks_like_visual_quality_audit_task_text(task_text: str) -> bool:
-        text = str(task_text or "").lower()
-        audit_signal = any(
-            token in text
-            for token in (
-                "quality check",
-                "quality audit",
-                "qc report",
-                "visual audit",
-                "inspect",
-                "verify",
-                "validate",
-                "review",
-            )
-        )
-        existing_artifact_signal = any(
-            token in text
-            for token in (
-                "final png",
-                "final pngs",
-                "saved png",
-                "saved pngs",
-                "existing png",
-                "existing pngs",
-                "all png",
-                "all pngs",
-                "final image",
-                "final images",
-                "saved image",
-                "saved images",
-                "artifact",
-                "artifacts",
-            )
-        )
-        report_signal = any(token in text for token in ("json", "structured summary", "structured report", "report"))
-        creation_signal = any(
-            re.search(pattern, text)
-            for pattern in (
-                r"\b(?:generate|create|make|draw|plot|render)\b(?:\W+\w+){0,8}\W+(?:figure|plot|chart|heatmap|visuali[sz]ation|graph|png)",
-                r"\bvisuali[sz]e\b",
-            )
-        )
-        return bool(audit_signal and report_signal and (existing_artifact_signal or not creation_signal) and not creation_signal)
 
     def _resolve_analysis_contract(
         self,

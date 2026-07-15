@@ -50,16 +50,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
         "shell command",
     )
 
-    def _resolve_code_executor_backend(self) -> str:
-        raw = str(
-            os.getenv("CODE_EXECUTOR_BACKEND", "crewai_code") or "crewai_code"
-        ).strip().lower()
-        if raw in {"crewai", "crewai_code"}:
-            return "crewai_code"
-        raise ValueError(
-            "Only CODE_EXECUTOR_BACKEND=crewai_code is supported. "
-            f"Got: {raw!r}"
-        )
+    # NOTE: backend resolution lives in TaskExecutorACPXMixin
+    # (_resolve_code_executor_backend); this mixin must not shadow it.
 
     def _default_code_workspace_directory(self) -> str:
         try:
@@ -528,24 +520,6 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
                 f"Task output for {getattr(model_cls, '__name__', 'unknown model')} did not contain a JSON object"
             )
         return model_cls.model_validate(payload)
-
-    def _extract_required_figure_paths(self, planner_payload: Dict[str, Any]) -> List[str]:
-        required: List[str] = []
-        for item in list(planner_payload.get("artifact_requirements") or []):
-            text = self._normalize_path_text(str(item or ""))
-            if text.startswith("output/"):
-                text = "results/" + text[len("output/"):].lstrip("/")
-            if self._is_figure_like_path(text):
-                required.append(text)
-        for figure_plan in list(planner_payload.get("figure_plans") or []):
-            if not isinstance(figure_plan, dict):
-                continue
-            artifact_name = self._normalize_path_text(str(figure_plan.get("artifact_name") or ""))
-            if artifact_name.startswith("output/"):
-                artifact_name = "results/" + artifact_name[len("output/"):].lstrip("/")
-            if self._is_figure_like_path(artifact_name):
-                required.append(artifact_name)
-        return self._uniq_str_list(required)
 
     @staticmethod
     def _looks_like_visual_quality_audit_task_text(task_text: str) -> bool:

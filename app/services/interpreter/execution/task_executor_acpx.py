@@ -438,8 +438,8 @@ class TaskExecutorACPXMixin:
                     source = output_root / artifact_text
                 try:
                     source = source.resolve()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("_snapshot_visual_repair_artifacts: suppressed error: %s", exc)
                 source_key = str(source)
                 if source_key in seen_sources or not source.is_file():
                     continue
@@ -477,8 +477,8 @@ class TaskExecutorACPXMixin:
                 source = Path(source_text)
                 try:
                     source = source.resolve()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("_snapshot_visual_repair_artifacts: suppressed error: %s", exc)
                 source_key = str(source)
                 if source_key in seen_code_sources or not source.is_file():
                     continue
@@ -778,7 +778,8 @@ class TaskExecutorACPXMixin:
                 continue
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                logger.debug("_results_indicate_single_category_distribution: suppressed error: %s", exc)
                 continue
             stack = [payload]
             while stack:
@@ -888,7 +889,8 @@ class TaskExecutorACPXMixin:
 
         try:
             import pandas as pd
-        except Exception:
+        except Exception as exc:
+            logger.warning("_validate_acpx_analysis_artifact_content: suppressed error: %s", exc)
             return []
 
         output_dir = Path(self.output_dir)
@@ -1292,12 +1294,12 @@ class TaskExecutorACPXMixin:
                         "coerced_from_invocation_after_guardrail_error": True,
                         "guardrail_error": str(exc),
                     }
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("_kickoff_acpx_analysis_crew: suppressed error: %s", exc)
                 try:
                     setattr(exc, "acpx_invocation", invocation)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("_kickoff_acpx_analysis_crew: suppressed error: %s", exc)
             raise
         tasks_output = list(getattr(result, "tasks_output", None) or [])
         if not tasks_output:
@@ -1560,8 +1562,8 @@ class TaskExecutorACPXMixin:
                         "critic": critic_invocation_holder.get("invocation"),
                     },
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("_kickoff_acpx_visualization_crew: suppressed error: %s", exc)
             raise
         tasks_output = list(getattr(result, "tasks_output", None) or [])
         if len(tasks_output) < 3:

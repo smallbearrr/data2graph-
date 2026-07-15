@@ -13,6 +13,9 @@ from app.services.plans.plan_decomposer import DecompositionResult, PlanDecompos
 from app.services.plans.plan_models import PlanTree
 from app.services.plans.preflight_profiler import PreflightDataProfiler
 from .foundation.logging_config import setup_logging
+import logging
+
+logger = logging.getLogger(__name__)
 
 FINAL_RESULTS_TASK_NAME = "Write Experimental Results Section"
 FINAL_RESULTS_TASK_INSTRUCTION = """Write a comprehensive Experimental Results section (1000-2000 words, in English) based only on completed upstream analyses and generated artifacts.
@@ -1091,8 +1094,8 @@ def clear_runtime_databases(output_dir: Path) -> None:
     print("Resetting runtime databases...")
     try:
         close_db_pool()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("clear_runtime_databases: suppressed error: %s", exc)
 
     db_config = get_database_config()
     db_root = Path(db_config.db_root)

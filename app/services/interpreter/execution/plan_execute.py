@@ -315,7 +315,8 @@ class PlanExecutorInterpreter:
                 continue
             try:
                 payload = json.loads(artifact_path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                logger.warning("_seed_node_records_from_artifacts: suppressed error: %s", exc)
                 continue
             try:
                 task_type = TaskType(str(payload.get("task_type") or self._normalized_task_type_text(node)))
@@ -437,7 +438,8 @@ class PlanExecutorInterpreter:
     def _relative_output_path(output_dir: Path, target: Path) -> str:
         try:
             return target.resolve().relative_to(output_dir.resolve()).as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_relative_output_path: suppressed error: %s", exc)
             return target.as_posix()
 
     @staticmethod
@@ -456,7 +458,8 @@ class PlanExecutorInterpreter:
     def _load_json_file(path: Path) -> Optional[Dict[str, Any]]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            logger.debug("_load_json_file: suppressed error: %s", exc)
             return None
         return payload if isinstance(payload, dict) else None
 
@@ -1195,7 +1198,8 @@ class PlanExecutorInterpreter:
         try:
             output_root = self.output_dir.resolve()
             artifact_path.relative_to(output_root)
-        except Exception:
+        except Exception as exc:
+            logger.debug("_read_metric_artifact_preview: suppressed error: %s", exc)
             return None
         if not artifact_path.exists() or not artifact_path.is_file():
             return None

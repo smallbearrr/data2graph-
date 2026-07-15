@@ -720,7 +720,8 @@ class ReportFlow(FlowBase):
         for chapter_output in merged_chapters:
             try:
                 validated_outputs.append(FinalChapterPayload.model_validate(chapter_output))
-            except Exception:
+            except Exception as exc:
+                logger.debug("_run_continue_pipeline: suppressed error: %s", exc)
                 continue
         if validated_outputs:
             self.state.chapter_outputs = validated_outputs

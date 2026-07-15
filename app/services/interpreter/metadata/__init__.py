@@ -143,7 +143,8 @@ class FileMetadataExtractor:
             
             return False, encoding
             
-        except Exception:
+        except Exception as exc:
+            logger.debug("_detect_file_type: suppressed error: %s", exc)
             return True, None
     
     @classmethod

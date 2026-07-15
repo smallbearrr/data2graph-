@@ -128,8 +128,8 @@ class ReportFlowService:
                 generated_files.append(Path(file_path).as_posix())
         try:
             generated_files.extend(self.owner._list_generated_result_figures(max_figures=24))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("run_report_deep_research: suppressed error: %s", exc)
         try:
             payload = agent.run(
                 task_title=task_title,
@@ -308,5 +308,6 @@ class ReportFlowService:
             if not path.exists():
                 return None
             return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            logger.debug("read_json_file: suppressed error: %s", exc)
             return None

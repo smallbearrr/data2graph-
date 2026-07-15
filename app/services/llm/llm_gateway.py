@@ -280,7 +280,8 @@ class LLMGateway(LLMProvider):
         try:
             self.invoke('ping')
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("ping: suppressed error: %s", exc)
             return False
 
     def config(self) -> Dict[str, Any]:

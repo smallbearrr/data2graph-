@@ -883,7 +883,8 @@ def _resolve_output_artifact_path(output_root: Path, raw_path: str) -> Tuple[str
         try:
             relative = candidate.resolve().relative_to(output_root.resolve()).as_posix()
             return relative, candidate.resolve()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_resolve_output_artifact_path: suppressed error: %s", exc)
             return normalized, candidate.resolve()
 
     output_root_name = output_root.name.strip("/")

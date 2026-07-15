@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, Generic, List, Optional, Type, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+import logging
+
+logger = logging.getLogger(__name__)
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -53,7 +56,8 @@ def _unwrap_content_markdown_value(value: Any) -> Any:
         return value
     try:
         payload = json.loads(raw)
-    except Exception:
+    except Exception as exc:
+        logger.debug("_unwrap_content_markdown_value: suppressed error: %s", exc)
         return value
     if not isinstance(payload, dict):
         return value
@@ -224,7 +228,8 @@ def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
             continue
         try:
             parsed = json.loads(candidate)
-        except Exception:
+        except Exception as exc:
+            logger.debug("extract_json_object: suppressed error: %s", exc)
             continue
         if isinstance(parsed, dict):
             return parsed

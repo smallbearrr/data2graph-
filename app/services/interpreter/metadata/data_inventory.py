@@ -15,7 +15,8 @@ def is_path_under(path: Path, root: Path) -> bool:
     try:
         path.resolve().relative_to(root.resolve())
         return True
-    except Exception:
+    except Exception as exc:
+        logger.debug("is_path_under: suppressed error: %s", exc)
         return False
 
 

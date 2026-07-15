@@ -215,7 +215,8 @@ class TaskExecutorCoreMixin:
             return ""
         try:
             return Path(text).expanduser().resolve().as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_normalize_local_path_text: suppressed error: %s", exc)
             return text.replace("\\", "/")
 
     def _default_workspace_directory(self) -> str:
@@ -225,11 +226,12 @@ class TaskExecutorCoreMixin:
             common = os.path.commonpath([data_path, output_path])
             if common:
                 return self._normalize_local_path_text(common)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_default_workspace_directory: suppressed error: %s", exc)
         try:
             return self._normalize_local_path_text(str(Path(self.output_dir).resolve().parent))
-        except Exception:
+        except Exception as exc:
+            logger.debug("_default_workspace_directory: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(self.output_dir))
 
     @staticmethod
@@ -1073,7 +1075,8 @@ Context:
             text = text.replace("-", "_").upper()
             try:
                 return ExecutionErrorCategory[text]
-            except Exception:
+            except Exception as exc:
+                logger.debug("_parse_error_category_token: suppressed error: %s", exc)
                 return None
 
     def _parse_category_set_env(
@@ -1859,7 +1862,8 @@ Rules:
                     if path.exists() and path.is_file():
                         matched_path = path.resolve()
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("_resolve_existing_output_paths: suppressed error: %s", exc)
                     continue
             if matched_path is None:
                 continue
@@ -2422,8 +2426,8 @@ Rules:
             candidate = Path(self.output_dir) / normalized
         try:
             candidate = candidate.resolve()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_resolve_visual_repair_path: suppressed error: %s", exc)
         if candidate.is_file():
             return candidate
         return None
@@ -2432,7 +2436,8 @@ Rules:
         output_root = Path(self.output_dir).resolve()
         try:
             return path.resolve().relative_to(output_root).as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_visual_repair_relative_path: suppressed error: %s", exc)
             return self._normalize_path_text(fallback) or path.as_posix()
 
     def _collect_visual_repair_code_context(
@@ -2571,7 +2576,8 @@ Rules:
             return True
         try:
             return Path(left_lower).name == Path(right_lower).name
-        except Exception:
+        except Exception as exc:
+            logger.debug("_visual_repair_paths_match: suppressed error: %s", exc)
             return False
 
     def _visual_repair_issue_path(self, issue_text: str) -> str:
@@ -2849,6 +2855,7 @@ Repair context:
 
             analyzer = ImageAnalyzer.from_qwen_config(model=model)
         except Exception as exc:
+            logger.debug("_build_multimodal_visual_repair_instructions: suppressed error: %s", exc)
             return {
                 "status": "unavailable",
                 "reason": str(exc),

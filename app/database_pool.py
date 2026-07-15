@@ -140,8 +140,8 @@ class SQLiteConnectionPool:
             if conn:
                 try:
                     conn.rollback()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("connection: suppressed error: %s", exc)
             raise
         finally:
             if conn:

@@ -128,14 +128,15 @@ class TaskExecutorReportOutlineMixin:
                     resolved = candidate.resolve()
                     try:
                         return resolved.relative_to(output_root).as_posix()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("_canonical_report_artifact_path: suppressed error: %s", exc)
                     try:
                         return resolved.relative_to(data_root).as_posix()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("_canonical_report_artifact_path: suppressed error: %s", exc)
                     return resolved.as_posix()
-            except Exception:
+            except Exception as exc:
+                logger.debug("_canonical_report_artifact_path: suppressed error: %s", exc)
                 continue
         return norm
 
@@ -911,7 +912,8 @@ class TaskExecutorReportOutlineMixin:
             try:
                 if candidate.exists() and candidate.is_file():
                     return candidate
-            except Exception:
+            except Exception as exc:
+                logger.debug("_resolve_preview_table_path: suppressed error: %s", exc)
                 continue
         return None
 
@@ -961,7 +963,8 @@ class TaskExecutorReportOutlineMixin:
                     raw_rows.append(normalized_row)
                     if len(raw_rows) >= max_rows + 1:
                         break
-        except Exception:
+        except Exception as exc:
+            logger.debug("_load_table_preview_rows: suppressed error: %s", exc)
             return [], []
 
         if not raw_rows:
@@ -1733,7 +1736,8 @@ class TaskExecutorReportOutlineMixin:
             for artifact_path in sorted(Path(self.output_dir).glob("node_*/node_output.json")):
                 try:
                     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
-                except Exception:
+                except Exception as exc:
+                    logger.debug("_build_reproducibility_protocol_section: suppressed error: %s", exc)
                     continue
                 metric_protocol = (
                     payload.get("metric_protocol")

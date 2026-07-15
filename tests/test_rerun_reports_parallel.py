@@ -47,7 +47,7 @@ class RerunReportsParallelTests(unittest.TestCase):
     def test_discovers_report_job_from_run_root(self):
         from scripts.rerun_reports_parallel import discover_report_jobs
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             run_root = Path(tmp) / "qwen_cli_rerun_parallel"
             output_dir = self._write_dataset(run_root)
 
@@ -63,7 +63,7 @@ class RerunReportsParallelTests(unittest.TestCase):
     def test_build_report_command_sets_skip_compression_and_dataset_db_root(self):
         from scripts.rerun_reports_parallel import build_report_command, discover_report_jobs
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             run_root = root / "qwen_cli_rerun_parallel"
             self._write_dataset(run_root)
@@ -84,7 +84,7 @@ class RerunReportsParallelTests(unittest.TestCase):
     def test_build_judge_command_scores_only_successful_datasets_into_run_root_output(self):
         from scripts.rerun_reports_parallel import build_judge_command
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             run_root = root / "qwen_cli_rerun_parallel"
             (run_root / "qwen_cli_analysis_results" / "02_rbp").mkdir(parents=True)

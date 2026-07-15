@@ -43,11 +43,12 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             common = os.path.commonpath([data_path, output_path])
             if common:
                 return self._normalize_local_path_text(common)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_default_code_workspace_directory: suppressed error: %s", exc)
         try:
             return self._normalize_local_path_text(str(Path(self.output_dir).resolve().parent))
-        except Exception:
+        except Exception as exc:
+            logger.debug("_default_code_workspace_directory: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(self.output_dir))
 
     def _code_workspace_directory(self) -> str:
@@ -87,7 +88,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
         try:
             path.resolve().relative_to(self._crewai_workspace_path())
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("_crewai_path_within_workspace: suppressed error: %s", exc)
             return False
 
     def _crewai_host_to_container_path(self, path: Path) -> str:
@@ -99,7 +101,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             if not rel_text:
                 return self._crewai_container_workspace_root()
             return f"{self._crewai_container_workspace_root()}/{rel_text}"
-        except Exception:
+        except Exception as exc:
+            logger.debug("_crewai_host_to_container_path: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(resolved))
 
     def _crewai_container_to_host_path(self, raw_path: str) -> Optional[Path]:
@@ -119,7 +122,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             rel = path.resolve().relative_to(self._crewai_workspace_path())
             text = rel.as_posix().lstrip("/")
             return text or "."
-        except Exception:
+        except Exception as exc:
+            logger.debug("_crewai_host_to_workspace_relative_path: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(path))
 
     def _sanitize_crewai_prompt_text(self, text: str) -> str:
@@ -151,7 +155,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
     def _crewai_output_relative_path(self, path: Path) -> str:
         try:
             return path.resolve().relative_to(self._crewai_output_path()).as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_crewai_output_relative_path: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(path))
 
     def _resolve_crewai_artifact_source(self, artifact_path: str) -> Optional[Path]:
@@ -210,7 +215,8 @@ class TaskExecutorCrewAICodingMixin(TaskExecutorCoreMixin):
             try:
                 if item.exists() and item.is_file():
                     return item
-            except Exception:
+            except Exception as exc:
+                logger.debug("_append_workspace_suffix_candidates: suppressed error: %s", exc)
                 continue
         return fallback
 

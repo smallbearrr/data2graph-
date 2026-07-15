@@ -49,7 +49,7 @@ class PlanNodeExecutionService:
 
         child_ids = list(self.owner.tree.children_ids(node_id))
         if child_ids:
-            failed_children = [cid for cid in child_ids if self.owner._node_status.get(cid) == NodeExecutionStatus.FAILED]
+            failed_children = [cid for cid in child_ids if self.owner._get_node_status(cid) == NodeExecutionStatus.FAILED]
             if failed_children:
                 failed_names = [self.owner.tree.nodes[cid].name for cid in failed_children if cid in self.owner.tree.nodes]
                 logger.warning('节点 [%s] 有 %s 个子节点执行失败: %s，继续执行当前节点', node_id, len(failed_children), failed_names)

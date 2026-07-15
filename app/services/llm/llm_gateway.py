@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import random
+import threading
 import time
 from typing import Any, Dict, List, Optional
 from urllib import error, request
@@ -105,7 +106,9 @@ class LLMGateway(LLMProvider):
         self.payload_defaults: Dict[str, Any] = dict(config.get('payload_defaults', {}))
         self.endpoint_url = _compose_endpoint(self.url, config.get('endpoint_path'))
         self.mock = False
-        self._last_call_trace: Dict[str, Any] = {}
+        # Per-thread trace storage: batch_invoke runs invoke() on worker
+        # threads, so a plain instance dict would interleave traces.
+        self._call_trace_local = threading.local()
         if not self.url:
             raise RuntimeError(f'{self.provider.upper()} base URL is not configured.')
         if not self.api_key:
@@ -201,7 +204,7 @@ class LLMGateway(LLMProvider):
         prompt_details = usage.get('prompt_tokens_details') if isinstance(usage, dict) else None
         if isinstance(prompt_details, dict):
             cached_tokens = int(prompt_details.get('cached_tokens') or 0)
-        self._last_call_trace = bind_trace({
+        self._call_trace_local.value = bind_trace({
             'provider': self.provider,
             'model': model or self.model,
             'duration_ms': round((time.perf_counter() - started) * 1000, 3),
@@ -287,11 +290,17 @@ class LLMGateway(LLMProvider):
         return {'provider': self.provider, 'url': self.url, 'model': self.model, 'has_api_key': bool(self.api_key), 'timeout': self.timeout, 'retries': self.retries}
 
     def last_call_trace(self) -> Dict[str, Any]:
-        return dict(self._last_call_trace)
+        """Trace of the most recent call made on the current thread."""
+        return dict(getattr(self._call_trace_local, 'value', {}))
+
+
+_default_gateway_lock = threading.Lock()
 
 
 def get_default_gateway() -> LLMGateway:
     global _default_gateway
     if _default_gateway is None:
-        _default_gateway = LLMGateway()
+        with _default_gateway_lock:
+            if _default_gateway is None:
+                _default_gateway = LLMGateway()
     return _default_gateway

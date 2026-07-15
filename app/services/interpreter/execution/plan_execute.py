@@ -302,10 +302,11 @@ class PlanExecutorInterpreter:
         return int(self._report_node_id)
 
     def _initialize_node_status(self, *, preserve_existing: bool = False) -> None:
-        for node_id in self.tree.nodes.keys():
-            if preserve_existing and node_id in self._node_status:
-                continue
-            self._node_status[int(node_id)] = NodeExecutionStatus.PENDING
+        with self._execution_state_lock:
+            for node_id in self.tree.nodes.keys():
+                if preserve_existing and node_id in self._node_status:
+                    continue
+                self._node_status[int(node_id)] = NodeExecutionStatus.PENDING
 
     def _seed_node_records_from_artifacts(self) -> None:
         for node_id, node in self.tree.nodes.items():
@@ -338,15 +339,53 @@ class PlanExecutorInterpreter:
                 started_at=payload.get("started_at"),
                 completed_at=payload.get("completed_at"),
             )
-            self._node_records[int(node_id)] = record
+            self._set_node_state(int(node_id), status=status, record=record)
+
+
+    # --- Locked accessors for shared execution state (P0-4) ---------------
+    # _node_status / _node_records are mutated from worker threads during
+    # layered execution; all cross-thread reads/writes must go through these.
+
+    def _get_node_status(self, node_id: int) -> Optional[NodeExecutionStatus]:
+        with self._execution_state_lock:
+            status_map = self._node_status
+            return status_map.get(int(node_id))
+
+    def _set_node_status(self, node_id: int, status: NodeExecutionStatus) -> None:
+        with self._execution_state_lock:
             self._node_status[int(node_id)] = status
 
+    def _get_node_record(self, node_id: int) -> Optional[NodeExecutionRecord]:
+        with self._execution_state_lock:
+            records = self._node_records
+            return records.get(int(node_id))
+
+    def _set_node_state(
+        self,
+        node_id: int,
+        *,
+        status: Optional[NodeExecutionStatus] = None,
+        record: Optional[NodeExecutionRecord] = None,
+    ) -> None:
+        with self._execution_state_lock:
+            if status is not None:
+                self._node_status[int(node_id)] = status
+            if record is not None:
+                self._node_records[int(node_id)] = record
+
+    def _node_status_snapshot(self) -> Dict[int, NodeExecutionStatus]:
+        with self._execution_state_lock:
+            return dict(self._node_status)
+
+    def _node_records_snapshot(self) -> Dict[int, NodeExecutionRecord]:
+        with self._execution_state_lock:
+            return dict(self._node_records)
 
     def _mark_node_execution_failure(self, node_id: int, *, error_message: str) -> None:
         with self._execution_state_lock:
             node = self.tree.nodes.get(int(node_id))
             started_at = datetime.now().isoformat()
-            record = self._node_records.get(int(node_id)) or NodeExecutionRecord(
+            record = self._get_node_record(int(node_id)) or NodeExecutionRecord(
                 node_id=int(node_id),
                 node_name=str(getattr(node, 'name', '') or f'Node {node_id}'),
                 status=NodeExecutionStatus.FAILED,
@@ -877,7 +916,7 @@ class PlanExecutorInterpreter:
             if not artifact_path.exists():
                 continue
             node = self.tree.nodes[node_id]
-            record = self._node_records.get(node_id)
+            record = self._get_node_record(node_id)
             entries.append(
                 {
                     "node_id": node_id,
@@ -1583,7 +1622,7 @@ class PlanExecutorInterpreter:
         notes_in_order: List[Dict[str, Any]] = []
         seen_note_ids: Set[str] = set()
         for node_id in sorted(self.tree.nodes.keys()):
-            record = self._node_records.get(node_id)
+            record = self._get_node_record(node_id)
             if not record:
                 continue
             note_ids = self._record_note_ids(record)
@@ -1697,7 +1736,7 @@ class PlanExecutorInterpreter:
         if not children:
             return True
         return all(
-            self._node_status.get(child_id) == NodeExecutionStatus.COMPLETED
+            self._get_node_status(child_id) == NodeExecutionStatus.COMPLETED
             for child_id in children
         )
 
@@ -1713,7 +1752,7 @@ class PlanExecutorInterpreter:
             return True
         done_statuses = {NodeExecutionStatus.COMPLETED, NodeExecutionStatus.FAILED, NodeExecutionStatus.SKIPPED}
         return all(
-            self._node_status.get(child_id) in done_statuses
+            self._get_node_status(child_id) in done_statuses
             for child_id in children
         )
 
@@ -1722,7 +1761,7 @@ class PlanExecutorInterpreter:
         if not node.dependencies:
             return True
         return all(
-            self._node_status.get(dep_id) == NodeExecutionStatus.COMPLETED
+            self._get_node_status(dep_id) == NodeExecutionStatus.COMPLETED
             for dep_id in node.dependencies
         )
 
@@ -1734,7 +1773,7 @@ class PlanExecutorInterpreter:
             return True
         done_statuses = {NodeExecutionStatus.COMPLETED, NodeExecutionStatus.FAILED, NodeExecutionStatus.SKIPPED}
         return all(
-            self._node_status.get(dep_id) in done_statuses
+            self._get_node_status(dep_id) in done_statuses
             for dep_id in node.dependencies
         )
 
@@ -1750,7 +1789,7 @@ class PlanExecutorInterpreter:
         - 执行顺序：叶子节点 → 根节点
         - 只检查自己的子节点，不检查其它依赖
         """
-        if self._node_status.get(node_id) != NodeExecutionStatus.PENDING:
+        if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
             return False
         
         dag_node = self.dag.nodes.get(node_id)
@@ -1761,7 +1800,7 @@ class PlanExecutorInterpreter:
         
         # 只检查子节点是否都已结束
         for child_id in dag_node.child_ids:
-            if self._node_status.get(child_id) not in done_statuses:
+            if self._get_node_status(child_id) not in done_statuses:
                 return False
         
         return True
@@ -1775,15 +1814,15 @@ class PlanExecutorInterpreter:
         
         # 如果没有可执行节点，输出诊断信息
         if not executable:
-            pending_nodes = [nid for nid, s in self._node_status.items() if s == NodeExecutionStatus.PENDING]
+            pending_nodes = [nid for nid, s in self._node_status_snapshot().items() if s == NodeExecutionStatus.PENDING]
             if pending_nodes:
                 logger.warning(f"[DAG调度] 存在 {len(pending_nodes)} 个 PENDING 节点但无法执行，诊断信息:")
                 for nid in pending_nodes[:10]:  # 显示前10个
                     node = self.tree.nodes.get(nid)
                     if node:
                         deps = node.dependencies or []
-                        deps_status = {dep: self._node_status.get(dep).value if self._node_status.get(dep) else "unknown" for dep in deps}
-                        pending_deps = [dep for dep in deps if self._node_status.get(dep) == NodeExecutionStatus.PENDING]
+                        deps_status = {dep: self._get_node_status(dep).value if self._get_node_status(dep) else "unknown" for dep in deps}
+                        pending_deps = [dep for dep in deps if self._get_node_status(dep) == NodeExecutionStatus.PENDING]
                         logger.warning(
                             f"  节点 [{nid}] {node.name}: "
                             f"deps={deps}, deps_status={deps_status}, pending_deps={pending_deps}"
@@ -1968,7 +2007,7 @@ class PlanExecutorInterpreter:
         for upstream_id in candidate_ids:
             if upstream_id in collected_ids:
                 continue
-            record = self._node_records.get(upstream_id)
+            record = self._get_node_record(upstream_id)
             if record and record.status == NodeExecutionStatus.COMPLETED:
                 collected_ids.add(upstream_id)
                 label = "Dependency Task" if upstream_id in (tree_node.dependencies or []) else "Upstream Task"
@@ -2013,7 +2052,7 @@ class PlanExecutorInterpreter:
 
     def _build_report_binding_upstream_summary(self, dep_id: int) -> Dict[str, Any]:
         node = self.tree.nodes.get(dep_id)
-        record = self._node_records.get(dep_id)
+        record = self._get_node_record(dep_id)
         summary_text = None
         generated_files: List[str] = []
         status_text = None
@@ -2103,7 +2142,7 @@ class PlanExecutorInterpreter:
 
         async def _run_one(node_id: int) -> tuple[int, bool]:
             async with semaphore:
-                if self._node_status.get(node_id) != NodeExecutionStatus.PENDING:
+                if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
                     return node_id, False
                 try:
                     await asyncio.to_thread(
@@ -2139,7 +2178,7 @@ class PlanExecutorInterpreter:
             "skipped": 0,
             "pending": 0,
         }
-        for value in self._node_status.values():
+        for value in self._node_status_snapshot().values():
             if value == NodeExecutionStatus.COMPLETED:
                 counts["completed"] += 1
             elif value == NodeExecutionStatus.FAILED:
@@ -2168,7 +2207,7 @@ class PlanExecutorInterpreter:
             completed_nodes=counts["completed"],
             failed_nodes=counts["failed"],
             skipped_nodes=counts["skipped"],
-            node_records=dict(self._node_records),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,
@@ -2187,12 +2226,12 @@ class PlanExecutorInterpreter:
         self._initialize_node_status(preserve_existing=False)
         report_node_id = self._report_node_id
         if report_node_id is not None:
-            self._node_status[int(report_node_id)] = NodeExecutionStatus.PENDING
+            self._set_node_status(int(report_node_id), NodeExecutionStatus.PENDING)
 
         with trace_context(trace_id=self.trace_id, attempt_id=attempt_id, span='plan.execute_analysis_layers'):
             layer_failed = False
             for layer_index, node_ids in self._analysis_layers.items():
-                pending_ids = [int(node_id) for node_id in node_ids if self._node_status.get(int(node_id)) == NodeExecutionStatus.PENDING]
+                pending_ids = [int(node_id) for node_id in node_ids if self._get_node_status(int(node_id)) == NodeExecutionStatus.PENDING]
                 if not pending_ids:
                     continue
                 if layer_failed:
@@ -2204,27 +2243,27 @@ class PlanExecutorInterpreter:
                     len(pending_ids),
                 )
                 asyncio.run(self._run_layer_nodes(pending_ids))
-                layer_failed = any(self._node_status.get(int(node_id)) == NodeExecutionStatus.FAILED for node_id in pending_ids)
+                layer_failed = any(self._get_node_status(int(node_id)) == NodeExecutionStatus.FAILED for node_id in pending_ids)
 
             if layer_failed:
                 for later_node_ids in self._analysis_layers.values():
                     for node_id in later_node_ids:
-                        if self._node_status.get(int(node_id)) == NodeExecutionStatus.PENDING:
-                            self._node_status[int(node_id)] = NodeExecutionStatus.SKIPPED
-                if report_node_id is not None and self._node_status.get(int(report_node_id)) == NodeExecutionStatus.PENDING:
-                    self._node_status[int(report_node_id)] = NodeExecutionStatus.SKIPPED
+                        if self._get_node_status(int(node_id)) == NodeExecutionStatus.PENDING:
+                            self._set_node_status(int(node_id), NodeExecutionStatus.SKIPPED)
+                if report_node_id is not None and self._get_node_status(int(report_node_id)) == NodeExecutionStatus.PENDING:
+                    self._set_node_status(int(report_node_id), NodeExecutionStatus.SKIPPED)
 
         if finalize:
             return self._finalize_plan_execution_result(started_at=started_at, attempt_id=attempt_id)
         return PlanExecutionResult(
             plan_id=self.plan_id,
             plan_title=self.tree.title,
-            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status.values()),
+            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status_snapshot().values()),
             total_nodes=len(self.tree.nodes),
-            completed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.COMPLETED),
-            failed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.FAILED),
-            skipped_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.SKIPPED),
-            node_records=dict(self._node_records),
+            completed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.COMPLETED),
+            failed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.FAILED),
+            skipped_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.SKIPPED),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,
@@ -2250,9 +2289,10 @@ class PlanExecutorInterpreter:
             self._seed_node_records_from_artifacts()
 
         target_node_id = self._resolve_report_node_id(report_node_id)
-        if force_rerun or self._node_status.get(target_node_id) != NodeExecutionStatus.COMPLETED:
-            self._node_status[target_node_id] = NodeExecutionStatus.PENDING
-            self._node_records.pop(target_node_id, None)
+        if force_rerun or self._get_node_status(target_node_id) != NodeExecutionStatus.COMPLETED:
+            with self._execution_state_lock:
+                self._node_status[target_node_id] = NodeExecutionStatus.PENDING
+                self._node_records.pop(target_node_id, None)
 
         with trace_context(trace_id=self.trace_id, attempt_id=attempt_id, span='plan.execute_report_only'):
             self._execute_single_node(
@@ -2264,12 +2304,12 @@ class PlanExecutorInterpreter:
         return PlanExecutionResult(
             plan_id=self.plan_id,
             plan_title=self.tree.title,
-            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status.values()),
+            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status_snapshot().values()),
             total_nodes=len(self.tree.nodes),
-            completed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.COMPLETED),
-            failed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.FAILED),
-            skipped_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.SKIPPED),
-            node_records=dict(self._node_records),
+            completed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.COMPLETED),
+            failed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.FAILED),
+            skipped_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.SKIPPED),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,

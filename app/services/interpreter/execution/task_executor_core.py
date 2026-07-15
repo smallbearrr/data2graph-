@@ -3262,3 +3262,586 @@ Repair context:
             lines.append("- Previous error snippet:")
             lines.append(self._hard_truncate_text(error_text, max_chars=1400))
         return "\n".join(lines)
+
+    def _code_exec_timeout_sec(self) -> int:
+        return env_flags.crewai_code_timeout_sec()
+
+    def _code_exec_max_attempts(self) -> int:
+        return env_flags.crewai_code_max_attempts()
+
+    def _build_code_exec_retry_policy(self, max_attempts: int) -> TaskExecutionPolicy:
+        return self._build_code_execution_retry_policy(max_attempts=max_attempts)
+
+    def _resolve_code_exec_retry_action(
+        self,
+        *,
+        policy: TaskExecutionPolicy,
+        category: ExecutionErrorCategory,
+        attempt: int,
+    ) -> RetryAction:
+        return self._resolve_code_execution_retry_action(
+            policy=policy,
+            category=category,
+            attempt=attempt,
+        )
+
+    def _categorize_code_exec_error(self, error_text: str) -> ExecutionErrorCategory:
+        return self._categorize_code_execution_error(error_text)
+
+    def _build_code_exec_retry_guidance(
+        self,
+        *,
+        category: ExecutionErrorCategory,
+        error_text: str,
+        timeout_sec: int,
+    ) -> str:
+        guidance = self._build_code_execution_retry_guidance(
+            category=category,
+            error_text=error_text,
+            timeout_sec=timeout_sec,
+        )
+        extra = [
+            "## CrewAI Python-Only Guardrail",
+            "- Use only Python execution inside the mounted workspace.",
+            "- Do not rely on host-native binaries, shell commands, or `*.exe` tooling.",
+            "- If the task fundamentally requires a host CLI, return failed with a clear explanation.",
+        ]
+        error_lower = str(error_text or "").lower()
+        if "artifact persistence validation failed" in error_lower:
+            extra.extend(
+                [
+                    "## Artifact Persistence Recovery",
+                    "- The previous attempt reported artifact paths that did not exist on disk.",
+                    "- In the next attempt, create parent directories explicitly with `Path(...).parent.mkdir(parents=True, exist_ok=True)` before writing files.",
+                    "- Write every declared result file under the mounted `/workspace/output/.../results/` directory and every reusable script under `/workspace/output/.../scripts/`.",
+                    "- Do not describe a script or result file without actually writing it.",
+                    "- Before returning JSON, verify every artifact with `Path(path).exists()` and `Path(path).is_file()` and only report paths that pass both checks.",
+                    "- If verification fails, return `status=failed` with the concrete path that could not be persisted.",
+                ]
+            )
+        return f"{guidance}\n\n" + "\n".join(extra)
+
+    @staticmethod
+    def _looks_like_visual_quality_audit_task_text(task_text: str) -> bool:
+        text = str(task_text or "").lower()
+        audit_signal = any(
+            token in text
+            for token in (
+                "quality check",
+                "quality audit",
+                "qc report",
+                "visual audit",
+                "inspect",
+                "verify",
+                "validate",
+                "review",
+            )
+        )
+        existing_artifact_signal = any(
+            token in text
+            for token in (
+                "final png",
+                "final pngs",
+                "saved png",
+                "saved pngs",
+                "existing png",
+                "existing pngs",
+                "all png",
+                "all pngs",
+                "final image",
+                "final images",
+                "saved image",
+                "saved images",
+                "artifact",
+                "artifacts",
+            )
+        )
+        report_signal = any(token in text for token in ("json", "structured summary", "structured report", "report"))
+        creation_signal = any(
+            re.search(pattern, text)
+            for pattern in (
+                r"\b(?:generate|create|make|draw|plot|render)\b(?:\W+\w+){0,8}\W+(?:figure|plot|chart|heatmap|visuali[sz]ation|graph|png)",
+                r"\bvisuali[sz]e\b",
+            )
+        )
+        return bool(audit_signal and report_signal and (existing_artifact_signal or not creation_signal) and not creation_signal)
+
+    def _resolve_analysis_contract(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        is_visualization: bool,
+        execution_profile: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        profile = execution_profile if isinstance(execution_profile, dict) else {}
+        raw_mode = str(profile.get("analysis_mode") or "").strip().lower()
+        analysis_mode = (
+            "visualization"
+            if raw_mode == "visualization" or is_visualization
+            else "general"
+        )
+        task_text = f"{task_title}\n{task_description}".lower()
+        if self._looks_like_visual_quality_audit_task_text(task_text):
+            analysis_mode = "general"
+        plot_family = str(profile.get("plot_family") or "").strip().lower()
+        if analysis_mode == "visualization" and not plot_family:
+            plot_family = self._infer_plot_family(
+                task_title=task_title,
+                task_description=task_description,
+            )
+        if analysis_mode == "visualization":
+            if "volcano" in task_text:
+                plot_family = "volcano"
+            elif any(token in task_text for token in ["pca", "principal component", "umap", "tsne"]):
+                plot_family = "embedding"
+            elif "bland-altman" in task_text:
+                plot_family = "comparison"
+        complex_visual_type = self._normalize_complex_visual_type(profile.get("complex_visual_type"))
+        if analysis_mode == "visualization" and not complex_visual_type:
+            complex_visual_type = self._infer_complex_visual_type(task_title, task_description)
+        raw_complex_required = profile.get("complex_visual_required")
+        if isinstance(raw_complex_required, str):
+            complex_visual_required = raw_complex_required.strip().lower() in {"1", "true", "yes", "on"}
+        elif raw_complex_required is None:
+            complex_visual_required = bool(complex_visual_type)
+        else:
+            complex_visual_required = bool(raw_complex_required)
+        complex_visual_rationale = str(profile.get("complex_visual_rationale") or "").strip()
+        if analysis_mode == "visualization" and complex_visual_type:
+            complex_family = self._plot_family_for_complex_visual_type(complex_visual_type)
+            if complex_family and plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+                plot_family = complex_family
+        visual_goal = str(profile.get("visual_goal") or "").strip()
+        if analysis_mode == "visualization" and not visual_goal:
+            visual_goal = self._infer_plot_goal(
+                plot_family=plot_family or "comparison",
+                task_title=task_title,
+                task_description=task_description,
+            )
+        if analysis_mode == "visualization" and complex_visual_type:
+            visual_goal_lower = visual_goal.lower()
+            if not visual_goal or any(token in visual_goal_lower for token in ("bar chart", "grouped comparison")):
+                visual_goal = self._complex_visual_goal(complex_visual_type)
+        if analysis_mode == "visualization":
+            visual_goal_lower = visual_goal.lower()
+            confidence_first_goal = (
+                "Show how prediction confidence relates to correctness or error patterns using available outputs."
+            )
+            if (
+                "confidence" in task_text
+                and ("correct" in task_text or "error" in task_text)
+                and (
+                    not visual_goal
+                    or (
+                        "confidence" not in visual_goal_lower
+                        and any(
+                            token in visual_goal_lower
+                            for token in [
+                                "length",
+                                "sequence propert",
+                                "genome length",
+                                "phage length",
+                            ]
+                        )
+                    )
+                )
+                ):
+                visual_goal = confidence_first_goal
+        visualization_role = str(profile.get("visualization_role") or "").strip().lower()
+        if analysis_mode == "visualization" and not visualization_role:
+            visualization_role = self._infer_visualization_role(
+                task_title=task_title,
+                task_description=task_description,
+                plot_family=plot_family or "comparison",
+            )
+        figure_budget = None
+        if analysis_mode == "visualization":
+            figure_budget = self._infer_figure_budget(
+                task_title=task_title,
+                task_description=task_description,
+                plot_family=plot_family or "comparison",
+                visualization_role=visualization_role or "supporting-evidence",
+                configured_budget=profile.get("figure_budget"),
+            )
+            if complex_visual_type and profile.get("figure_budget") is None:
+                figure_budget = 3
+        figure_intent = str(profile.get("figure_intent") or "").strip()
+        if analysis_mode == "visualization" and not figure_intent:
+            figure_intent = visual_goal or "Provide report-ready visual evidence for the analysis result."
+        uses_structured = profile.get("uses_upstream_structured_artifacts")
+        if uses_structured is None:
+            uses_structured = True if analysis_mode == "visualization" else None
+        return {
+            "analysis_mode": analysis_mode,
+            "plot_family": plot_family or None,
+            "visual_goal": visual_goal or None,
+            "visualization_role": visualization_role or None,
+            "figure_budget": figure_budget,
+            "figure_intent": figure_intent or None,
+            "complex_visual_type": complex_visual_type or None,
+            "complex_visual_required": complex_visual_required if analysis_mode == "visualization" else None,
+            "complex_visual_rationale": complex_visual_rationale or (
+                self._complex_visual_goal(complex_visual_type) if complex_visual_type else None
+            ),
+            "uses_upstream_structured_artifacts": uses_structured,
+        }
+
+    def _build_visualization_planner_prompt(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        subtask_results: str,
+        gathered_info: str,
+        plot_family: str,
+        visual_goal: str,
+        visualization_role: str = "",
+        figure_budget: int = 1,
+        figure_intent: str = "",
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
+        reference_context: Dict[str, Any],
+        critique_feedback: str = "",
+    ) -> str:
+        dep_context = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(subtask_results),
+            max_chars=24000,
+        )
+        gathered = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(gathered_info),
+            max_chars=12000,
+        )
+        reference_summary = "\n".join(
+            f"- {item}"
+            for item in list(reference_context.get("reference_summary") or [])[:4]
+        ) or "(none)"
+        feedback_block = (
+            f"\n\n## Critique Feedback To Incorporate\n{critique_feedback}"
+            if critique_feedback
+            else ""
+        )
+        budget = max(1, min(3, int(figure_budget or 1)))
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
+        complex_rationale_json = (complex_visual_rationale or "").replace('"', "'")
+        complex_required_json = (
+            bool(normalized_complex_type)
+            if complex_visual_required is None
+            else bool(complex_visual_required)
+        )
+        return f"""You are the visualization portfolio planner for one scientific analysis node.
+
+## Task
+- Title: {task_title}
+- Description:
+{task_description}
+- Required plot family: {plot_family or "comparison"}
+- Visual goal: {visual_goal or "Produce a publication-ready figure grounded in the computed results."}
+- Visualization role: {visualization_role or "supporting-evidence"}
+- Figure budget: produce 1-{budget} final reportable figure(s)
+- Figure intent: {figure_intent or "Provide visual evidence for downstream report claims."}
+{complex_block}
+
+When the task description offers multiple visualization options, prefer the first option whose required signals are actually present in the upstream context.
+Do not replace a confidence-based plot with a length-based plot unless the confidence-based route is impossible from the available data.
+Treat `results/` as the only canonical reportable artifact directory.
+If the task text mentions `output/`, `output/figures/`, repository-root copies, or mirrored duplicates, normalize the final artifact requirement back to `results/<descriptive_name>.<ext>`.
+Do not require duplicate copies of the same figure under both `results/` and `output/`.
+If the task explicitly asks for a volcano plot, treat it as a significance scatter plot with threshold lines, not as a PCA/UMAP-style embedding view.
+Plan a compact figure pack, not a gallery dump. Each planned figure must support a distinct report claim.
+If the data only support one honest figure, plan one figure and explain that via implementation notes.
+Figure style: {self._scientific_color_style_contract()}
+Every planned figure must include implementation notes and quality checks for readability, layout, label placement, and data-grounded visual encoding.
+
+## Upstream Context
+{dep_context or "(none)"}
+
+## Additional Gathered Information
+{gathered or "(none)"}
+
+## Figure Reference Summary
+{reference_summary}
+{feedback_block}
+
+Return only one JSON object:
+{{
+  "plot_family": "scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos|composite",
+  "visual_goal": "one concise sentence",
+  "visualization_role": "data-overview|core-result|quality-control|ranking|uncertainty|mechanism|supporting-evidence",
+  "figure_budget": {budget},
+  "complex_visual_type": "{normalized_complex_type or ''}",
+  "complex_visual_required": {str(complex_required_json).lower()},
+  "complex_visual_rationale": "{complex_rationale_json}",
+  "figure_plans": [
+    {{
+      "title": "short figure title",
+      "plot_family": "one plot family from the allowed list",
+      "visualization_role": "role for this figure",
+      "visual_goal": "the claim this figure should support",
+      "complex_visual_type": "optional complex visual type if this figure carries the structural complex requirement",
+      "complex_visual_required": false,
+      "complex_visual_rationale": "optional data-grounded rationale",
+      "artifact_name": "results/descriptive_filename.png",
+      "implementation_notes": ["how this figure should be constructed"],
+      "artifact_requirements": ["what files should be saved for this figure"],
+      "quality_checks": ["what the executor and critic must verify for this figure"]
+    }}
+  ],
+  "implementation_notes": ["cross-figure implementation notes"],
+  "artifact_requirements": ["all required output files"],
+  "quality_checks": ["pack-level quality checks"]
+}}
+"""
+
+    def _build_visualization_critic_prompt(
+        self,
+        *,
+        task_title: str,
+        plot_family: str,
+        visual_goal: str,
+        visualization_role: str = "",
+        figure_budget: int = 1,
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
+        reference_context: Dict[str, Any],
+        deterministic_feedback: str = "",
+    ) -> str:
+        reference_summary = "\n".join(
+            f"- {item}"
+            for item in list(reference_context.get("reference_summary") or [])[:4]
+        ) or "(none)"
+        deterministic_block = (
+            f"\n\n## Deterministic Validation Signals\n{deterministic_feedback}"
+            if deterministic_feedback
+            else ""
+        )
+        budget = max(1, min(3, int(figure_budget or 1)))
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
+        return f"""You are the visualization critic for one scientific analysis node.
+
+The prior tasks already produced:
+- a visualization plan
+- an execution result with artifacts and methods
+
+## Review Objective
+- Task title: {task_title}
+- Expected plot family: {plot_family or "comparison"}
+- Visual goal: {visual_goal or "Produce a publication-ready figure grounded in the computed results."}
+- Visualization role: {visualization_role or "supporting-evidence"}
+- Expected figure budget: 1-{budget} final reportable figure(s)
+{complex_block}
+Treat `results/` as the canonical artifact directory.
+Do not recommend a redraw solely because a figure is missing from `output/` or the repository root if the same figure exists under `results/`.
+Do not require duplicate copies of the same figure in multiple directories.
+If the task explicitly asks for a volcano plot, judge it as a significance scatter plot with threshold lines. Do not require PCA/UMAP/embedding-style semantics for volcano outputs.
+Approve partial packs when at least one high-quality, non-duplicate figure was produced and missing auxiliaries are not essential.
+Recommend redraw when the output has severe label overlap, clipped text, unreadable axes, misleading chart geometry, inconsistent group/method encoding across panels, or a palette that prevents the intended comparison from being read.
+Also recommend redraw for rainbow/jet/neon/highly saturated/decorative palettes unless the task explicitly requires them; expected style is: {self._scientific_color_style_contract()}
+If a complex visualization is required, recommend redraw when the figure is only an ordinary grouped comparison, bar chart, line chart, boxplot, scatterplot, violin plot, lollipop plot, or simple small multiple.
+
+## Figure Reference Summary
+{reference_summary}
+{deterministic_block}
+
+Return only one JSON object:
+{{
+  "summary": "brief verdict",
+  "retry_recommended": true,
+  "critic_issues": ["what is wrong, if anything"],
+  "revised_plot_spec": "specific redraw guidance or empty string",
+  "approved_artifacts": ["artifact path if acceptable"],
+  "warnings": ["optional warnings"]
+}}
+"""
+
+    def _build_code_execution_prompt(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        subtask_results: str,
+        gathered_info: str,
+        skill_context: str,
+        is_visualization: bool = False,
+        reuse_plan: Optional[StructuredReusePlan] = None,
+        figure_reference_block: str = "",
+        figure_planner_spec: str = "",
+    ) -> str:
+        workspace_path = self._workspace_path()
+        data_dir_path = Path(self.data_dir).resolve()
+        output_dir_path = self._workspace_output_path()
+        results_dir_path = self._workspace_results_path()
+        scripts_dir_path = self._workspace_scripts_path()
+        workspace_dir = "."
+        data_dir_rel = self._host_to_workspace_relative_path(data_dir_path)
+        output_dir_rel = self._host_to_workspace_relative_path(output_dir_path)
+        results_dir_rel = self._host_to_workspace_relative_path(results_dir_path)
+        scripts_dir_rel = self._host_to_workspace_relative_path(scripts_dir_path)
+        workspace_dir_container = self._container_workspace_root()
+        data_dir_container = data_dir_rel
+        output_dir_container = output_dir_rel
+        results_dir_container = results_dir_rel
+        scripts_dir_container = scripts_dir_rel
+        data_dir_host = data_dir_path.as_posix()
+        output_dir_host = output_dir_path.as_posix()
+        results_dir_host = results_dir_path.as_posix()
+        scripts_dir_host = scripts_dir_path.as_posix()
+        dep_context = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(subtask_results), max_chars=24000
+        )
+        gathered = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(gathered_info), max_chars=12000
+        )
+        skill_block = self._hard_truncate_text(skill_context, max_chars=16000)
+        dataset_summary = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(self._format_datasets_summary()), max_chars=12000
+        )
+        discovered_inputs: List[str] = []
+        discovered_absolute_inputs: List[str] = []
+        metadata_items = list(getattr(self, "metadata_list", []) or [])
+        for metadata in metadata_items[:24]:
+            file_path = getattr(metadata, "file_path", None)
+            if not file_path:
+                continue
+            absolute_path = self._normalize_local_path_text(str(file_path))
+            if absolute_path:
+                discovered_absolute_inputs.append(f"- {absolute_path}")
+            try:
+                normalized_path = self._host_to_workspace_relative_path(Path(file_path).resolve())
+            except Exception:
+                normalized_path = self._normalize_local_path_text(str(file_path))
+            if normalized_path:
+                discovered_inputs.append(f"- {normalized_path}")
+        discovered_inputs_block = "\n".join(discovered_inputs) if discovered_inputs else "(none)"
+        discovered_absolute_inputs_block = (
+            "\n".join(discovered_absolute_inputs) if discovered_absolute_inputs else "(none)"
+        )
+        reuse_strategy = reuse_plan if isinstance(reuse_plan, StructuredReusePlan) else StructuredReusePlan()
+        plot_design_block = self._build_plot_design_brief(
+            task_title=task_title,
+            task_description=task_description,
+            subtask_results=subtask_results,
+            reuse_plan=reuse_strategy,
+            is_visualization=is_visualization,
+        )
+        plotting_block = self._build_plotting_guardrail_block(
+            task_title=task_title,
+            task_description=task_description,
+            subtask_results=subtask_results,
+            reuse_plan=reuse_strategy,
+            is_visualization=is_visualization,
+        )
+        plot_blocks = [
+            block
+            for block in [
+                plot_design_block,
+                figure_reference_block,
+                figure_planner_spec,
+                plotting_block,
+            ]
+            if block
+        ]
+        plot_context_block = "\n\n".join(plot_blocks)
+        plot_context_prompt = f"{plot_context_block}\n\n" if plot_context_block else ""
+
+        return f"""You are an autonomous CrewAI coding agent using a Python CodeInterpreter runtime.
+
+You must execute the task end-to-end by reading local files and writing Python-generated artifacts.
+You MUST invoke the `Code Interpreter` tool for real computation, parsing, plotting, and file-producing steps.
+Do not answer from reasoning alone when execution is required.
+
+## Workspace
+- Current working directory inside code runtime: {workspace_dir_container}
+- Workspace-relative root for file I/O: {workspace_dir}
+- Data directory (relative): {data_dir_container}
+- Output directory (relative): {output_dir_container}
+- Results directory (relative, write artifacts here): {results_dir_container}
+- Scripts directory (relative, save reusable Python scripts here): {scripts_dir_container}
+- Host absolute data directory (reference only): {data_dir_host}
+- Host absolute output directory (reference only): {output_dir_host}
+- Host absolute results directory (reference only): {results_dir_host}
+- Host absolute scripts directory (reference only): {scripts_dir_host}
+
+Host absolute Windows paths are references only. Use workspace-relative paths for actual runtime file I/O.
+
+## Discovered Input Files (Workspace-Relative Paths)
+{discovered_inputs_block}
+
+## Discovered Input Files (Absolute Paths)
+{discovered_absolute_inputs_block}
+
+## Dataset Summary
+{dataset_summary or "(none)"}
+
+## Hard Requirements
+1. Actually execute the analysis. Do NOT return pseudo/demo/mock/fallback values.
+2. Keep preprocessing, metric definitions, and method parameters consistent with upstream context when applicable.
+3. When executing code, prefer workspace-relative paths such as `{data_dir_container}` or `{results_dir_container}`.
+4. Write generated artifacts under `{results_dir_container}` (or its subdirectories). These files sync back to the host output directory.
+5. Save reusable Python scripts under `{scripts_dir_container}`. These files sync back to the host scripts directory.
+6. Do NOT assume arbitrary paths. Use verified workspace-relative paths under `{data_dir_container}` or confirm existence first.
+7. Do NOT assume a relative `data/` path.
+8. Avoid host absolute paths. Use relative paths from the workspace root.
+9. Do NOT report an artifact path unless the file exists on disk when execution finishes.
+10. If required inputs are missing, return explicit failure with concrete file/path reason.
+11. Prefer reproducible scripts and deterministic behavior where possible.
+12. Python-only runtime: do NOT call host-native binaries, `*.exe`, PowerShell, shell commands, or other external CLIs.
+13. If the task fundamentally requires a non-Python host CLI, return `status=failed` and explain that the CrewAI Python-only runtime cannot execute it.
+14. For every successful run, explicitly create the parent directories for each artifact before writing files.
+15. If you mention a `.py`, `.csv`, `.json`, `.png`, or similar artifact in the JSON response, you must actually write that file to disk first.
+16. Before returning the final JSON, verify each artifact path with `Path(path).exists()` and `Path(path).is_file()` and exclude any path that fails verification.
+17. For analysis tasks, prefer to persist both:
+    - at least one reusable Python script under `{scripts_dir_container}`
+    - at least one concrete result artifact under `{results_dir_container}`
+18. If file presence, file paths, or schema are uncertain, use the available file/directory tools first before concluding that a file is missing or a column does not exist.
+19. Do not claim that an input file is missing until you have explicitly inspected the mounted data directory and, when relevant, read the file content.
+20. For visualization tasks, implement the planner's figure pack: write 1-3 distinct reportable figures when supported by data, and do not save near-duplicate variants of the same image.
+21. If one auxiliary figure fails but at least one high-quality planned figure is written, return `status=success` with the successful artifacts and put the skipped/failed auxiliary in `warnings`.
+22. For genomic coordinates, normalize chromosome naming before joins or overlaps, for example map `1` and `chr1` to the same chromosome naming convention.
+23. For aggregated numeric result tables, verify the claimed signal columns are not entirely missing/NaN before returning `status=success`; if they are all missing, fix parsing, joins, coordinate normalization, or aggregation first.
+24. For visualization tasks, use this figure style contract unless the task explicitly requires another domain palette: {self._scientific_color_style_contract()}
+25. For visualization tasks, keep the same group/method encoding across every emitted panel and figure.
+26. For visualization tasks, if the planner or task contract requires a complex visualization, implement the requested structural form. Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not satisfy a complex visualization requirement.
+27. For visualization tasks, mention key visual encoding choices in `methods` when they affect interpretation.
+
+## Task
+- Title: {task_title}
+- Description:
+{task_description}
+
+{plot_context_prompt}## Upstream Context
+{dep_context or "(none)"}
+
+## Additional Gathered Information
+{gathered or "(none)"}
+
+## Skill Context
+{skill_block or "(none)"}
+
+Return ONLY one JSON object with this schema:
+{{
+  "status": "success|failed",
+  "summary": "short factual summary",
+  "methods": "what was executed and with which key parameters",
+  "artifacts": ["relative/or/absolute/path1", "path2"],
+  "key_results": ["result sentence 1", "result sentence 2"],
+  "warnings": ["optional warning"],
+  "error": "non-empty when failed"
+}}
+"""

@@ -24,7 +24,9 @@ from app.services.interpreter.metadata.data_inventory import (
 from app.services.interpreter.report.report_judge import ReportJudgeService
 from app.services.interpreter.report.report_json_contract import extract_json_object as extract_json_object_contract
 from app.services.interpreter.execution.task_executor_acpx import TaskExecutorACPXMixin
-from app.services.interpreter.execution.task_executor_crewai import TaskExecutorCrewAICodingMixin
+from app.services.interpreter.execution.task_executor_core import TaskExecutorCoreMixin
+from app.services.interpreter.execution.crewai_adapter import CrewAIAdapterMixin
+from app.services.interpreter.execution.executor_workspace import TaskExecutorWorkspaceMixin
 from app.services.interpreter.report.task_executor_report import TaskExecutorReportMixin
 from app.services.interpreter.execution.task_executor_types import (
     ExecutionErrorCategory,
@@ -45,8 +47,19 @@ from app.config import env_flags
 logger = logging.getLogger(__name__)
 
 
-class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorCrewAICodingMixin):
-    """Task executor for analysis/report tasks; analysis tasks use ACPX on this branch."""
+class TaskExecutor(
+    TaskExecutorReportMixin,
+    TaskExecutorACPXMixin,
+    TaskExecutorWorkspaceMixin,
+    CrewAIAdapterMixin,
+    TaskExecutorCoreMixin,
+):
+    """Task executor for analysis/report tasks; analysis tasks use ACPX on this branch.
+
+    Base order matters: TaskExecutorACPXMixin must precede the others so its
+    _resolve_code_executor_backend / _extract_required_figure_paths win. See
+    tests/unit/test_task_executor_mro.py.
+    """
     @staticmethod
     def _is_path_under(path: Path, root: Path) -> bool:
         return is_path_under(path, root)
@@ -114,7 +127,7 @@ class TaskExecutor(TaskExecutorReportMixin, TaskExecutorACPXMixin, TaskExecutorC
         self.code_generator = None
         self.code_executor_backend = self._resolve_code_executor_backend()
         self.acpx_agent_name = getattr(self, "acpx_agent_name", None)
-        self._crewai_last_trace: Dict[str, Any] = {}
+        self._code_exec_last_trace: Dict[str, Any] = {}
         self.info_gathering_service = InfoGatheringService(self)
         self.report_execution_service = ReportExecutionService(self)
         self.node_execution_service = NodeExecutionService(

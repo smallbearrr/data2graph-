@@ -800,7 +800,7 @@ class TaskExecutorACPXMixin:
         figure_reference_block: str = "",
         figure_planner_spec: str = "",
     ) -> str:
-        prompt = self._build_crewai_code_execution_prompt(
+        prompt = self._build_code_execution_prompt(
             task_title=task_title,
             task_description=task_description,
             subtask_results=subtask_results,
@@ -1599,15 +1599,15 @@ class TaskExecutorACPXMixin:
         if execution_mode not in {"foreground", "background"}:
             execution_mode = "foreground"
 
-        max_attempts = self._crewai_code_max_attempts()
-        retry_policy = self._build_crewai_code_retry_policy(max_attempts=max_attempts)
+        max_attempts = self._code_exec_max_attempts()
+        retry_policy = self._build_code_exec_retry_policy(max_attempts=max_attempts)
         max_attempts = retry_policy.max_attempts
         profile_timeout = self._parse_positive_int(
             str((timeout_decision or {}).get("approved_timeout_sec", ""))
         )
         default_timeout = self._acpx_node_timeout_sec(
             profile_timeout=profile_timeout,
-            fallback=self._crewai_code_timeout_sec(),
+            fallback=self._code_exec_timeout_sec(),
             minimum=180,
         )
         max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or max(default_timeout, 1200)
@@ -1753,7 +1753,7 @@ class TaskExecutorACPXMixin:
                 if isinstance(raw_artifacts, str):
                     raw_artifacts = [raw_artifacts]
                 artifacts = self._uniq_str_list(raw_artifacts if isinstance(raw_artifacts, list) else [])
-                artifact_sync = self._sync_crewai_artifacts_to_output(artifacts)
+                artifact_sync = self._sync_workspace_artifacts_to_output(artifacts)
                 task_declared_artifacts = self._existing_task_declared_artifacts(
                     task_title=task_title,
                     task_description=task_description,
@@ -1946,7 +1946,7 @@ class TaskExecutorACPXMixin:
                     critic_payload["retry_recommended"] = False
                 if failed:
                     last_error = explicit_error or summary or "Visualization ACPX execution reported failure."
-                    category = self._categorize_crewai_code_error(last_error)
+                    category = self._categorize_code_exec_error(last_error)
                 elif merged_retry:
                     category = ExecutionErrorCategory.RUNTIME
                     combined_issues = self._uniq_str_list(
@@ -2098,7 +2098,7 @@ class TaskExecutorACPXMixin:
                         timeout_decision=timeout_decision,
                     )
 
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,
@@ -2136,7 +2136,7 @@ class TaskExecutorACPXMixin:
                     executor_invocation = invocation_bundle.get("executor")
                     critic_invocation = invocation_bundle.get("critic")
                 last_error = f"{current_stage}: {exc}"
-                category = self._categorize_crewai_code_error(last_error)
+                category = self._categorize_code_exec_error(last_error)
                 attempt_debug.append(
                     {
                         "attempt": attempt,
@@ -2205,7 +2205,7 @@ class TaskExecutorACPXMixin:
                         ),
                     }
                 )
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,
@@ -2322,10 +2322,10 @@ class TaskExecutorACPXMixin:
         if execution_mode not in {"foreground", "background"}:
             execution_mode = "foreground"
 
-        max_attempts = self._crewai_code_max_attempts()
-        retry_policy = self._build_crewai_code_retry_policy(max_attempts=max_attempts)
+        max_attempts = self._code_exec_max_attempts()
+        retry_policy = self._build_code_exec_retry_policy(max_attempts=max_attempts)
         max_attempts = retry_policy.max_attempts
-        results_dir = self._crewai_results_path()
+        results_dir = self._workspace_results_path()
         scripts_dir = Path(self.output_dir) / "scripts"
         try:
             results_dir.mkdir(parents=True, exist_ok=True)
@@ -2343,7 +2343,7 @@ class TaskExecutorACPXMixin:
         )
         default_timeout = self._acpx_node_timeout_sec(
             profile_timeout=profile_timeout,
-            fallback=self._crewai_code_timeout_sec(),
+            fallback=self._code_exec_timeout_sec(),
             minimum=60,
         )
         max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or default_timeout
@@ -2513,7 +2513,7 @@ class TaskExecutorACPXMixin:
                         if normalized:
                             artifacts.append(normalized)
                 artifacts = self._uniq_str_list(artifacts)
-                artifact_sync = self._sync_crewai_artifacts_to_output(artifacts)
+                artifact_sync = self._sync_workspace_artifacts_to_output(artifacts)
                 task_declared_artifacts = self._existing_task_declared_artifacts(
                     task_title=task_title,
                     task_description=task_description,
@@ -2599,8 +2599,8 @@ class TaskExecutorACPXMixin:
 
                 if failed:
                     last_error = explicit_error or summary or "ACPX analysis agent reported failure."
-                    category = self._categorize_crewai_code_error(last_error)
-                    action = self._resolve_crewai_code_retry_action(
+                    category = self._categorize_code_exec_error(last_error)
+                    action = self._resolve_code_exec_retry_action(
                         policy=retry_policy,
                         category=category,
                         attempt=attempt,
@@ -2847,7 +2847,7 @@ class TaskExecutorACPXMixin:
                     except Exception:
                         invocation_parsed = {}
                 last_error = str(exc)
-                category = self._categorize_crewai_code_error(last_error)
+                category = self._categorize_code_exec_error(last_error)
                 attempt_debug.append(
                     {
                         "attempt": attempt,
@@ -2879,7 +2879,7 @@ class TaskExecutorACPXMixin:
                         ),
                     }
                 )
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,

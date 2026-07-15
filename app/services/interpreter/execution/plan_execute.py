@@ -239,17 +239,9 @@ class PlanExecutorInterpreter:
 
     @staticmethod
     def _read_env_raw(name: str) -> Optional[str]:
-        raw = os.getenv(name)
-        if raw is None:
-            try:
-                from dotenv import dotenv_values, find_dotenv  # type: ignore
-
-                dotenv_path = find_dotenv(usecwd=True)
-                if dotenv_path:
-                    raw = dotenv_values(dotenv_path).get(name)
-            except Exception:
-                raw = None
-        return raw
+        # .env is loaded once at import time by app.config.runtime; a per-call
+        # dotenv re-parse here used to cost one file read per env lookup.
+        return os.getenv(name)
 
     @staticmethod
     def _read_int_env(name: str, default: int) -> int:

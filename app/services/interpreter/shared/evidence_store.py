@@ -86,22 +86,8 @@ class EvidenceStore:
     def _now_iso() -> str:
         return datetime.now().isoformat()
 
-    @staticmethod
-    def _read_int_env(name: str, default: int) -> int:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        try:
-            return int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
-
-    @staticmethod
-    def _read_bool_env(name: str, default: bool = False) -> bool:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    _read_int_env = staticmethod(read_int_env)
+    _read_bool_env = staticmethod(read_bool_env)
 
     @staticmethod
     def _derive_embeddings_url(chat_url: Optional[str]) -> Optional[str]:
@@ -134,8 +120,8 @@ class EvidenceStore:
                     getattr(s, "glm_api_url", None)
                 )
                 model = model or getattr(s, "glm_embedding_model", None)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("_resolve_embedding_config: suppressed error: %s", exc)
 
         api_key = str(api_key).strip() if api_key else None
         api_url = str(api_url).strip() if api_url else None
@@ -449,7 +435,8 @@ class EvidenceStore:
     def _safe_json_loads(raw: str, default: Any) -> Any:
         try:
             return json.loads(raw)
-        except Exception:
+        except Exception as exc:
+            logger.debug("_safe_json_loads: suppressed error: %s", exc)
             return default
 
     def _build_chroma_metadata(self, note: Dict[str, Any]) -> Dict[str, Any]:
@@ -531,8 +518,8 @@ class EvidenceStore:
             if self._collection.count() > 0:
                 self._migration_marker_path.write_text(self._now_iso(), encoding="utf-8")
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("_migrate_legacy_jsonl_if_needed: suppressed error: %s", exc)
         if not self._legacy_jsonl_path.exists():
             self._migration_marker_path.write_text(self._now_iso(), encoding="utf-8")
             return
@@ -550,7 +537,8 @@ class EvidenceStore:
                     try:
                         self.write_note(payload)
                         migrated += 1
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning("_migrate_legacy_jsonl_if_needed: suppressed error: %s", exc)
                         continue
             logger.info("Migrated %s evidence notes from legacy JSONL to Chroma.", migrated)
         finally:
@@ -684,7 +672,8 @@ class EvidenceStore:
             meta = metas[0] if metas and isinstance(metas[0], dict) else {}
             doc = docs[0] if docs else ""
             return self._decode_note(meta, str(doc) if doc is not None else "")
-        except Exception:
+        except Exception as exc:
+            logger.debug("get_note: suppressed error: %s", exc)
             return None
 
     def list_notes(

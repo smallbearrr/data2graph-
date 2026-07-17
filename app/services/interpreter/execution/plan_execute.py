@@ -8,13 +8,13 @@
 import os
 import json
 import logging
-import hashlib
 import re
 import csv
 import copy
-import asyncio
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Set
@@ -28,10 +28,15 @@ from app.services.interpreter.execution.plan_node_execution_service import PlanN
 from app.repository.plan_repository import PlanRepository
 from app.services.plans.plan_models import PlanNode, PlanTree
 from app.services.plans.tree_simplifier import TreeSimplifier, DAG, DAGNode
-from app.services.interpreter.execution.task_executer import TaskExecutor, TaskExecutionResult, TaskType
+from app.services.interpreter.execution.task_executor import TaskExecutor, TaskExecutionResult, TaskType
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.execution.plan_execute_models import NodeExecutionStatus, NodeExecutionRecord, PlanExecutionResult
+from app.services.interpreter.execution.derived_figures import DERIVED_FIGURE_BUILDERS
+from app.utils.env_utils import read_bool_env, read_env_raw, read_int_env
+from app.utils.llm_text_compressor import LLMTextCompressor
+from app.utils.text_utils import truncate_text
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -112,36 +117,10 @@ class PlanExecutorInterpreter:
         self.dag: DAG = simplifier.tree_to_dag(self.tree)
         try:
             # Prefer dependency-based order if dependencies exist
-            dep_edges = []
-            for nid, node in self.tree.nodes.items():
-                for dep_id in (node.dependencies or []):
-                    dep_edges.append((dep_id, nid))
-
-            if dep_edges:
-                # Kahn topological sort over dependency edges (dep -> node)
-                nodes = sorted(self.tree.nodes.keys())
-                indeg = {n: 0 for n in nodes}
-                adj = {n: [] for n in nodes}
-                for dep_id, nid in dep_edges:
-                    if dep_id in indeg and nid in indeg:
-                        adj[dep_id].append(nid)
-                        indeg[nid] += 1
-
-                queue = [n for n in nodes if indeg[n] == 0]
-                order = []
-                while queue:
-                    current = queue.pop(0)
-                    order.append(current)
-                    for nxt in adj[current]:
-                        indeg[nxt] -= 1
-                        if indeg[nxt] == 0:
-                            queue.append(nxt)
-
-                if len(order) == len(nodes):
-                    self._topo_order = order
-                    logger.info(f"Dependency order (deps->tasks): {self._topo_order}")
-                else:
-                    raise ValueError("cycle in dependency graph")
+            dependency_order = self._dependency_topo_order(self.tree.nodes)
+            if dependency_order is not None:
+                self._topo_order = dependency_order
+                logger.info(f"Dependency order (deps->tasks): {self._topo_order}")
             else:
                 # Fall back to reverse DAG order (leaves -> root)
                 self._topo_order = self.dag.topological_sort(reverse=True)
@@ -217,14 +196,48 @@ class PlanExecutorInterpreter:
         self._analysis_report_path = self._init_analysis_report()
         self._node_outputs_index_path = self.output_dir / "node_outputs_index.json"
         self.evidence_store = EvidenceStore(output_dir=self.output_dir)
-        self._trim_llm_trigger_chars = self._read_int_env(
-            "TRIM_LLM_TRIGGER_CHARS", default=24000
+        self._llm_text_compressor = LLMTextCompressor(
+            self.llm_service,
+            max_input_chars=env_flags.trim_llm_max_input_chars(),
+            debug_log=self._report_debug,
         )
-        self._trim_llm_max_input_chars = self._read_int_env(
-            "TRIM_LLM_MAX_INPUT_CHARS", default=180000
-        )
-        self._text_summary_cache: Dict[str, str] = {}
         self.node_execution_service = PlanNodeExecutionService(self)
+
+    @staticmethod
+    def _dependency_topo_order(nodes: Dict[int, Any]) -> Optional[List[int]]:
+        """Kahn topological sort over node dependencies (dep -> node).
+
+        Returns None when no node declares dependencies; raises ValueError on
+        a dependency cycle.
+        """
+        dep_edges = []
+        for nid, node in nodes.items():
+            for dep_id in (getattr(node, "dependencies", None) or []):
+                dep_edges.append((dep_id, nid))
+        if not dep_edges:
+            return None
+
+        node_ids = sorted(nodes.keys())
+        indeg = {n: 0 for n in node_ids}
+        adj: Dict[int, List[int]] = {n: [] for n in node_ids}
+        for dep_id, nid in dep_edges:
+            if dep_id in indeg and nid in indeg:
+                adj[dep_id].append(nid)
+                indeg[nid] += 1
+
+        queue = deque(n for n in node_ids if indeg[n] == 0)
+        order: List[int] = []
+        while queue:
+            current = queue.popleft()
+            order.append(current)
+            for nxt in adj[current]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    queue.append(nxt)
+
+        if len(order) != len(node_ids):
+            raise ValueError("cycle in dependency graph")
+        return order
 
     @staticmethod
     def _calc_duration_seconds(started_at: Optional[str], completed_at: Optional[str]) -> Optional[float]:
@@ -237,29 +250,10 @@ class PlanExecutorInterpreter:
         except ValueError:
             return None
 
-    @staticmethod
-    def _read_env_raw(name: str) -> Optional[str]:
-        raw = os.getenv(name)
-        if raw is None:
-            try:
-                from dotenv import dotenv_values, find_dotenv  # type: ignore
-
-                dotenv_path = find_dotenv(usecwd=True)
-                if dotenv_path:
-                    raw = dotenv_values(dotenv_path).get(name)
-            except Exception:
-                raw = None
-        return raw
-
-    @staticmethod
-    def _read_int_env(name: str, default: int) -> int:
-        raw = PlanExecutorInterpreter._read_env_raw(name)
-        if raw is None:
-            return default
-        try:
-            return int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
+    # .env is loaded once at import time by app.config.runtime; these used to
+    # re-parse the .env file on every call.
+    _read_env_raw = staticmethod(read_env_raw)
+    _read_int_env = staticmethod(read_int_env)
 
     def _node_layer_index(self, node: PlanNode) -> int:
         try:
@@ -310,10 +304,11 @@ class PlanExecutorInterpreter:
         return int(self._report_node_id)
 
     def _initialize_node_status(self, *, preserve_existing: bool = False) -> None:
-        for node_id in self.tree.nodes.keys():
-            if preserve_existing and node_id in self._node_status:
-                continue
-            self._node_status[int(node_id)] = NodeExecutionStatus.PENDING
+        with self._execution_state_lock:
+            for node_id in self.tree.nodes.keys():
+                if preserve_existing and node_id in self._node_status:
+                    continue
+                self._node_status[int(node_id)] = NodeExecutionStatus.PENDING
 
     def _seed_node_records_from_artifacts(self) -> None:
         for node_id, node in self.tree.nodes.items():
@@ -322,7 +317,8 @@ class PlanExecutorInterpreter:
                 continue
             try:
                 payload = json.loads(artifact_path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                logger.warning("_seed_node_records_from_artifacts: suppressed error: %s", exc)
                 continue
             try:
                 task_type = TaskType(str(payload.get("task_type") or self._normalized_task_type_text(node)))
@@ -346,15 +342,53 @@ class PlanExecutorInterpreter:
                 started_at=payload.get("started_at"),
                 completed_at=payload.get("completed_at"),
             )
-            self._node_records[int(node_id)] = record
+            self._set_node_state(int(node_id), status=status, record=record)
+
+
+    # --- Locked accessors for shared execution state (P0-4) ---------------
+    # _node_status / _node_records are mutated from worker threads during
+    # layered execution; all cross-thread reads/writes must go through these.
+
+    def _get_node_status(self, node_id: int) -> Optional[NodeExecutionStatus]:
+        with self._execution_state_lock:
+            status_map = self._node_status
+            return status_map.get(int(node_id))
+
+    def _set_node_status(self, node_id: int, status: NodeExecutionStatus) -> None:
+        with self._execution_state_lock:
             self._node_status[int(node_id)] = status
 
+    def _get_node_record(self, node_id: int) -> Optional[NodeExecutionRecord]:
+        with self._execution_state_lock:
+            records = self._node_records
+            return records.get(int(node_id))
+
+    def _set_node_state(
+        self,
+        node_id: int,
+        *,
+        status: Optional[NodeExecutionStatus] = None,
+        record: Optional[NodeExecutionRecord] = None,
+    ) -> None:
+        with self._execution_state_lock:
+            if status is not None:
+                self._node_status[int(node_id)] = status
+            if record is not None:
+                self._node_records[int(node_id)] = record
+
+    def _node_status_snapshot(self) -> Dict[int, NodeExecutionStatus]:
+        with self._execution_state_lock:
+            return dict(self._node_status)
+
+    def _node_records_snapshot(self) -> Dict[int, NodeExecutionRecord]:
+        with self._execution_state_lock:
+            return dict(self._node_records)
 
     def _mark_node_execution_failure(self, node_id: int, *, error_message: str) -> None:
         with self._execution_state_lock:
             node = self.tree.nodes.get(int(node_id))
             started_at = datetime.now().isoformat()
-            record = self._node_records.get(int(node_id)) or NodeExecutionRecord(
+            record = self._get_node_record(int(node_id)) or NodeExecutionRecord(
                 node_id=int(node_id),
                 node_name=str(getattr(node, 'name', '') or f'Node {node_id}'),
                 status=NodeExecutionStatus.FAILED,
@@ -368,23 +402,15 @@ class PlanExecutorInterpreter:
             self._node_records[int(node_id)] = record
             self._node_status[int(node_id)] = NodeExecutionStatus.FAILED
 
-    @staticmethod
-    def _read_bool_env(name: str, default: bool) -> bool:
-        raw = PlanExecutorInterpreter._read_env_raw(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on", "y"}
+    _read_bool_env = staticmethod(read_bool_env)
 
-    @staticmethod
-    def _evidence_persist_enabled() -> bool:
-        raw = os.getenv("PLAN_EXECUTOR_EVIDENCE_PERSIST_ENABLED", "true") or "true"
-        return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    _evidence_persist_enabled = staticmethod(env_flags.evidence_persist_enabled)
 
     def _should_skip_text_nodes(self) -> bool:
-        raw = self._read_env_raw("PLAN_EXEC_SKIP_TEXT_NODES")
-        if raw is not None:
-            return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-        return self._read_bool_env("PLAN_EXEC_SKIP_NON_CODE_NODES", default=False)
+        override = env_flags.skip_text_nodes()
+        if override is not None:
+            return override
+        return env_flags.skip_non_code_nodes()
 
     @staticmethod
     def _task_type_from_node_metadata(node: Any) -> Optional[TaskType]:
@@ -411,152 +437,21 @@ class PlanExecutorInterpreter:
     def _relative_output_path(output_dir: Path, target: Path) -> str:
         try:
             return target.resolve().relative_to(output_dir.resolve()).as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_relative_output_path: suppressed error: %s", exc)
             return target.as_posix()
 
-    @staticmethod
-    def _trim_plot_label(text: str, *, max_chars: int = 44) -> str:
-        normalized = " ".join(str(text or "").split()).strip()
-        if len(normalized) <= max_chars:
-            return normalized
-        if max_chars <= 3:
-            return normalized[:max_chars]
-        return normalized[: max_chars - 3].rstrip() + "..."
-
     def _auto_derived_visualizations_enabled(self) -> bool:
-        return self._read_bool_env("PLAN_AUTO_DERIVE_STRUCTURED_FIGURES", True)
+        return env_flags.auto_derive_structured_figures()
 
     @staticmethod
     def _load_json_file(path: Path) -> Optional[Dict[str, Any]]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            logger.debug("_load_json_file: suppressed error: %s", exc)
             return None
         return payload if isinstance(payload, dict) else None
-
-    @staticmethod
-    def _looks_like_coverage_bias_payload(payload: Dict[str, Any]) -> bool:
-        if not isinstance(payload, dict):
-            return False
-        return isinstance(payload.get("hit_coverage"), list) and isinstance(payload.get("disease_bias_metrics"), dict)
-
-    def _create_coverage_bias_summary_figure(
-        self,
-        *,
-        payload: Dict[str, Any],
-        output_path: Path,
-    ) -> bool:
-        if not self._looks_like_coverage_bias_payload(payload):
-            return False
-
-        valid_rows: List[Dict[str, Any]] = []
-        for row in payload.get("hit_coverage") or []:
-            if not isinstance(row, dict):
-                continue
-            pathway_name = str(row.get("pathway_name", "")).strip()
-            try:
-                coverage_value = float(row.get("hit_coverage"))
-                fdr_value = float(row.get("fdr"))
-            except (TypeError, ValueError):
-                continue
-            if not pathway_name:
-                continue
-            valid_rows.append({
-                "pathway_name": pathway_name,
-                "hit_coverage": coverage_value,
-                "fdr": fdr_value,
-            })
-        if not valid_rows:
-            return False
-
-        valid_rows.sort(key=lambda item: float(item.get("fdr") or 1.0))
-        top_rows = valid_rows[:8]
-        metrics = payload.get("disease_bias_metrics") if isinstance(payload.get("disease_bias_metrics"), dict) else {}
-
-        metric_labels: List[str] = []
-        metric_values: List[float] = []
-        for label, key in [("Disease-marked", "disease_marked_ratio"), ("Cancer-related", "cancer_related_ratio")]:
-            raw = metrics.get(key)
-            try:
-                value = float(raw)
-            except (TypeError, ValueError):
-                continue
-            metric_labels.append(label)
-            metric_values.append(max(0.0, value * 100.0))
-        if not metric_labels:
-            metric_labels = ["Disease-marked", "Cancer-related"]
-            metric_values = [0.0, 0.0]
-
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        import matplotlib
-        matplotlib.use("Agg", force=True)
-        import matplotlib.pyplot as plt
-
-        figure, axes = plt.subplots(1, 2, figsize=(13.2, 5.8), gridspec_kw={"width_ratios": [1.7, 1.0]})
-        figure.patch.set_facecolor("white")
-
-        coverage_ax = axes[0]
-        labels = [self._trim_plot_label(row["pathway_name"]) for row in top_rows]
-        coverage_percent = [float(row["hit_coverage"]) * 100.0 for row in top_rows]
-        y_positions = list(range(len(top_rows)))
-        bars = coverage_ax.barh(
-            y_positions,
-            coverage_percent,
-            color="#5C8D89",
-            edgecolor="black",
-            linewidth=0.8,
-        )
-        coverage_ax.set_yticks(y_positions)
-        coverage_ax.set_yticklabels(labels, fontsize=9)
-        coverage_ax.invert_yaxis()
-        coverage_ax.set_xlabel("Hit coverage (%)", fontsize=10)
-        coverage_ax.set_title("Top pathway coverage", fontsize=12, weight="bold")
-        coverage_ax.grid(axis="x", linestyle="--", linewidth=0.6, color="#D0D0D0", alpha=0.9)
-        coverage_ax.set_axisbelow(True)
-        for bar, row in zip(bars, top_rows):
-            width = float(bar.get_width())
-            coverage_ax.text(
-                width + 0.6,
-                bar.get_y() + bar.get_height() / 2.0,
-                f"{width:.1f}% | FDR {float(row['fdr']):.1e}",
-                va="center",
-                fontsize=8,
-                color="#2D2D2D",
-            )
-
-        bias_ax = axes[1]
-        bias_bars = bias_ax.bar(
-            metric_labels,
-            metric_values,
-            color=["#D9896C", "#7DA27A"],
-            edgecolor="black",
-            linewidth=0.8,
-            hatch=["//", ".."],
-        )
-        bias_ax.set_ylim(0, max(40.0, max(metric_values) * 1.3 if metric_values else 40.0))
-        bias_ax.set_ylabel("Pathways in top set (%)", fontsize=10)
-        bias_ax.set_title("Disease-context bias summary", fontsize=12, weight="bold")
-        bias_ax.grid(axis="y", linestyle="--", linewidth=0.6, color="#D0D0D0", alpha=0.9)
-        bias_ax.set_axisbelow(True)
-        for bar, value in zip(bias_bars, metric_values):
-            bias_ax.text(
-                bar.get_x() + bar.get_width() / 2.0,
-                value + 1.0,
-                f"{value:.1f}%",
-                ha="center",
-                va="bottom",
-                fontsize=9,
-                color="#2D2D2D",
-            )
-
-        total_pathways = metrics.get("total_top_pathways")
-        title_suffix = f" (top {int(total_pathways)})" if isinstance(total_pathways, int) and total_pathways > 0 else ""
-        figure.suptitle(f"Pathway coverage and disease-context bias{title_suffix}", fontsize=14, weight="bold", y=1.02)
-        figure.tight_layout()
-        figure.savefig(output_path, dpi=220, bbox_inches="tight", facecolor="white")
-        plt.close(figure)
-        return output_path.exists()
 
     def _derive_structured_visualizations(
         self,
@@ -580,14 +475,20 @@ class PlanExecutorInterpreter:
                 continue
             source_path = self.output_dir / normalized
             payload = self._load_json_file(source_path)
-            if not payload or not self._looks_like_coverage_bias_payload(payload):
+            if not payload:
+                continue
+            builder = next(
+                (build for detect, build in DERIVED_FIGURE_BUILDERS if detect(payload)),
+                None,
+            )
+            if builder is None:
                 continue
 
             target_path = source_path.with_name(f"{source_path.stem}_summary.png")
             relative_target = self._relative_output_path(self.output_dir, target_path)
             if relative_target.lower() in seen_paths:
                 continue
-            if self._create_coverage_bias_summary_figure(payload=payload, output_path=target_path):
+            if builder(payload=payload, output_path=target_path):
                 logger.info(
                     "Derived structured visualization created | node=%s | source=%s | figure=%s",
                     node.id,
@@ -614,11 +515,7 @@ class PlanExecutorInterpreter:
     def _truncate_text(value: str, *, max_chars: int) -> str:
         if max_chars <= 0:
             return ""
-        if len(value) <= max_chars:
-            return value
-        if max_chars <= 3:
-            return value[:max_chars]
-        return value[: max_chars - 3] + "..."
+        return truncate_text(value, max_chars)
 
     @staticmethod
     def _report_debug(message: str) -> None:
@@ -629,56 +526,7 @@ class PlanExecutorInterpreter:
     def _summarize_text_to_limit(self, value: str, *, max_chars: int) -> Optional[str]:
         if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
             return None
-        value_hash = hashlib.sha1(value.encode("utf-8")).hexdigest()
-        cache_key = f"{value_hash}:{max_chars}"
-        cached = self._text_summary_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        cap = int(self._trim_llm_max_input_chars)
-        max_input_chars = max(8000, min(cap, max_chars * 4))
-        if len(value) > max_input_chars:
-            half = max_input_chars // 2
-            value_for_prompt = value[:half] + "\n...\n" + value[-half:]
-        else:
-            value_for_prompt = value
-
-        prompt = (
-            "Compress the following text while keeping critical facts.\n"
-            f"Constraints:\n"
-            f"1) Output plain text only.\n"
-            f"2) Keep important numbers, file paths, and conclusions.\n"
-            f"3) Final output must be <= {max_chars} characters.\n\n"
-            "Text to compress:\n"
-            f"{value_for_prompt}"
-        )
-
-        try:
-            started = time.perf_counter()
-            self._report_debug(
-                "LLM compression start "
-                f"input_chars={len(value_for_prompt)} max_chars={max_chars}"
-            )
-            summarized = self.llm_service.chat(prompt, temperature=0.1)
-        except Exception as e:
-            self._report_debug(f"LLM compression failed error={e}")
-            logger.warning("LLM compression failed, fallback to truncation: %s", e)
-            return None
-        self._report_debug(
-            "LLM compression done "
-            f"elapsed={time.perf_counter() - started:.2f}s "
-            f"output_chars={len(str(summarized or ''))}"
-        )
-
-        if not summarized:
-            return None
-
-        summarized_text = self._truncate_text(str(summarized).strip(), max_chars=max_chars)
-        if summarized_text:
-            if len(self._text_summary_cache) >= 256:
-                self._text_summary_cache.pop(next(iter(self._text_summary_cache)))
-            self._text_summary_cache[cache_key] = summarized_text
-        return summarized_text
+        return self._llm_text_compressor.compress(value, max_chars=max_chars)
 
     def _trim_text(self, value: Optional[str], *, max_chars: int = 2000) -> Optional[str]:
         if value is None:
@@ -686,11 +534,10 @@ class PlanExecutorInterpreter:
         text = str(value)
         if len(text) <= max_chars:
             return text
-        if self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
-            return text
-        summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
-        if summarized is not None:
-            return summarized
+        if not self._read_bool_env("PLAN_EXECUTOR_SKIP_LLM_COMPRESSION", default=True):
+            summarized = self._summarize_text_to_limit(text, max_chars=max_chars)
+            if summarized is not None:
+                return summarized
         return self._truncate_text(text, max_chars=max_chars)
 
     def _is_final_task_node(self, node_id: int) -> bool:
@@ -944,7 +791,7 @@ class PlanExecutorInterpreter:
             if not artifact_path.exists():
                 continue
             node = self.tree.nodes[node_id]
-            record = self._node_records.get(node_id)
+            record = self._get_node_record(node_id)
             entries.append(
                 {
                     "node_id": node_id,
@@ -1223,7 +1070,8 @@ class PlanExecutorInterpreter:
         try:
             output_root = self.output_dir.resolve()
             artifact_path.relative_to(output_root)
-        except Exception:
+        except Exception as exc:
+            logger.debug("_read_metric_artifact_preview: suppressed error: %s", exc)
             return None
         if not artifact_path.exists() or not artifact_path.is_file():
             return None
@@ -1650,7 +1498,7 @@ class PlanExecutorInterpreter:
         notes_in_order: List[Dict[str, Any]] = []
         seen_note_ids: Set[str] = set()
         for node_id in sorted(self.tree.nodes.keys()):
-            record = self._node_records.get(node_id)
+            record = self._get_node_record(node_id)
             if not record:
                 continue
             note_ids = self._record_note_ids(record)
@@ -1764,7 +1612,7 @@ class PlanExecutorInterpreter:
         if not children:
             return True
         return all(
-            self._node_status.get(child_id) == NodeExecutionStatus.COMPLETED
+            self._get_node_status(child_id) == NodeExecutionStatus.COMPLETED
             for child_id in children
         )
 
@@ -1780,7 +1628,7 @@ class PlanExecutorInterpreter:
             return True
         done_statuses = {NodeExecutionStatus.COMPLETED, NodeExecutionStatus.FAILED, NodeExecutionStatus.SKIPPED}
         return all(
-            self._node_status.get(child_id) in done_statuses
+            self._get_node_status(child_id) in done_statuses
             for child_id in children
         )
 
@@ -1789,7 +1637,7 @@ class PlanExecutorInterpreter:
         if not node.dependencies:
             return True
         return all(
-            self._node_status.get(dep_id) == NodeExecutionStatus.COMPLETED
+            self._get_node_status(dep_id) == NodeExecutionStatus.COMPLETED
             for dep_id in node.dependencies
         )
 
@@ -1801,7 +1649,7 @@ class PlanExecutorInterpreter:
             return True
         done_statuses = {NodeExecutionStatus.COMPLETED, NodeExecutionStatus.FAILED, NodeExecutionStatus.SKIPPED}
         return all(
-            self._node_status.get(dep_id) in done_statuses
+            self._get_node_status(dep_id) in done_statuses
             for dep_id in node.dependencies
         )
 
@@ -1817,7 +1665,7 @@ class PlanExecutorInterpreter:
         - 执行顺序：叶子节点 → 根节点
         - 只检查自己的子节点，不检查其它依赖
         """
-        if self._node_status.get(node_id) != NodeExecutionStatus.PENDING:
+        if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
             return False
         
         dag_node = self.dag.nodes.get(node_id)
@@ -1828,7 +1676,7 @@ class PlanExecutorInterpreter:
         
         # 只检查子节点是否都已结束
         for child_id in dag_node.child_ids:
-            if self._node_status.get(child_id) not in done_statuses:
+            if self._get_node_status(child_id) not in done_statuses:
                 return False
         
         return True
@@ -1842,15 +1690,15 @@ class PlanExecutorInterpreter:
         
         # 如果没有可执行节点，输出诊断信息
         if not executable:
-            pending_nodes = [nid for nid, s in self._node_status.items() if s == NodeExecutionStatus.PENDING]
+            pending_nodes = [nid for nid, s in self._node_status_snapshot().items() if s == NodeExecutionStatus.PENDING]
             if pending_nodes:
                 logger.warning(f"[DAG调度] 存在 {len(pending_nodes)} 个 PENDING 节点但无法执行，诊断信息:")
                 for nid in pending_nodes[:10]:  # 显示前10个
                     node = self.tree.nodes.get(nid)
                     if node:
                         deps = node.dependencies or []
-                        deps_status = {dep: self._node_status.get(dep).value if self._node_status.get(dep) else "unknown" for dep in deps}
-                        pending_deps = [dep for dep in deps if self._node_status.get(dep) == NodeExecutionStatus.PENDING]
+                        deps_status = {dep: self._get_node_status(dep).value if self._get_node_status(dep) else "unknown" for dep in deps}
+                        pending_deps = [dep for dep in deps if self._get_node_status(dep) == NodeExecutionStatus.PENDING]
                         logger.warning(
                             f"  节点 [{nid}] {node.name}: "
                             f"deps={deps}, deps_status={deps_status}, pending_deps={pending_deps}"
@@ -1875,7 +1723,7 @@ class PlanExecutorInterpreter:
         self._report_debug(f"collect_dependency_context start node={node_id}")
         context_parts: List[str] = []
         collected_ids: Set[int] = set()
-        render_card_limit = self._read_int_env("EVIDENCE_DEP_CONTEXT_CARD_LIMIT", default=20)
+        render_card_limit = env_flags.evidence_dep_context_card_limit()
         if render_card_limit <= 0:
             render_card_limit = 20
         current_query_text = " ".join(
@@ -2035,7 +1883,7 @@ class PlanExecutorInterpreter:
         for upstream_id in candidate_ids:
             if upstream_id in collected_ids:
                 continue
-            record = self._node_records.get(upstream_id)
+            record = self._get_node_record(upstream_id)
             if record and record.status == NodeExecutionStatus.COMPLETED:
                 collected_ids.add(upstream_id)
                 label = "Dependency Task" if upstream_id in (tree_node.dependencies or []) else "Upstream Task"
@@ -2080,7 +1928,7 @@ class PlanExecutorInterpreter:
 
     def _build_report_binding_upstream_summary(self, dep_id: int) -> Dict[str, Any]:
         node = self.tree.nodes.get(dep_id)
-        record = self._node_records.get(dep_id)
+        record = self._get_node_record(dep_id)
         summary_text = None
         generated_files: List[str] = []
         status_text = None
@@ -2151,49 +1999,45 @@ class PlanExecutorInterpreter:
 
     def _analysis_layer_concurrency(self) -> int:
         configured = max(1, int(get_executor_settings().dag_concurrency))
-        backend = ""
-        try:
-            backend = str(self.task_executor._resolve_code_executor_backend() or "").strip().lower()
-        except Exception:
-            backend = ""
+        # Read the backend resolved at TaskExecutor init; calling the private
+        # resolver again would re-run its acpx_agent_name side effect.
+        backend = str(getattr(self.task_executor, "code_executor_backend", "") or "").strip().lower()
         if backend != "acpx":
             return configured
-        raw = str(os.getenv("PLAN_EXECUTOR_ACPX_CONCURRENCY", "") or "").strip()
-        if raw:
-            try:
-                return max(1, int(raw))
-            except (TypeError, ValueError):
-                pass
-        return 1
+        return env_flags.acpx_layer_concurrency() or 1
 
-    async def _run_layer_nodes(self, node_ids: List[int]) -> Dict[int, bool]:
+    def _run_layer_nodes(self, node_ids: List[int]) -> Dict[int, bool]:
+        """Execute one layer's nodes on a bounded thread pool.
+
+        Plain threads instead of asyncio: the per-node work is synchronous, and
+        the previous asyncio.run() wrapper crashed when called from within an
+        already-running event loop (P0-5).
+        """
         max_concurrency = self._analysis_layer_concurrency()
-        semaphore = asyncio.Semaphore(max_concurrency)
 
-        async def _run_one(node_id: int) -> tuple[int, bool]:
-            async with semaphore:
-                if self._node_status.get(node_id) != NodeExecutionStatus.PENDING:
-                    return node_id, False
-                try:
-                    await asyncio.to_thread(
-                        self._execute_single_node,
-                        int(node_id),
-                        force_task_type_override=TaskType.ANALYSIS.value,
-                    )
-                    return node_id, True
-                except Exception:
-                    logger.exception(
-                        "Layered analysis node failed with unhandled exception: plan_id=%s node_id=%s",
-                        self.plan_id,
-                        node_id,
-                    )
-                    self._mark_node_execution_failure(
-                        int(node_id),
-                        error_message="Unhandled exception during layered analysis execution.",
-                    )
-                    return node_id, True
+        def _run_one(node_id: int) -> tuple[int, bool]:
+            if self._get_node_status(node_id) != NodeExecutionStatus.PENDING:
+                return node_id, False
+            try:
+                self._execute_single_node(
+                    int(node_id),
+                    force_task_type_override=TaskType.ANALYSIS.value,
+                )
+                return node_id, True
+            except Exception:
+                logger.exception(
+                    "Layered analysis node failed with unhandled exception: plan_id=%s node_id=%s",
+                    self.plan_id,
+                    node_id,
+                )
+                self._mark_node_execution_failure(
+                    int(node_id),
+                    error_message="Unhandled exception during layered analysis execution.",
+                )
+                return node_id, True
 
-        results = await asyncio.gather(*[_run_one(int(node_id)) for node_id in node_ids])
+        with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
+            results = list(pool.map(_run_one, [int(node_id) for node_id in node_ids]))
         return {node_id: progress for node_id, progress in results}
 
     def _finalize_plan_execution_result(
@@ -2208,7 +2052,7 @@ class PlanExecutorInterpreter:
             "skipped": 0,
             "pending": 0,
         }
-        for value in self._node_status.values():
+        for value in self._node_status_snapshot().values():
             if value == NodeExecutionStatus.COMPLETED:
                 counts["completed"] += 1
             elif value == NodeExecutionStatus.FAILED:
@@ -2237,7 +2081,7 @@ class PlanExecutorInterpreter:
             completed_nodes=counts["completed"],
             failed_nodes=counts["failed"],
             skipped_nodes=counts["skipped"],
-            node_records=dict(self._node_records),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,
@@ -2256,12 +2100,12 @@ class PlanExecutorInterpreter:
         self._initialize_node_status(preserve_existing=False)
         report_node_id = self._report_node_id
         if report_node_id is not None:
-            self._node_status[int(report_node_id)] = NodeExecutionStatus.PENDING
+            self._set_node_status(int(report_node_id), NodeExecutionStatus.PENDING)
 
         with trace_context(trace_id=self.trace_id, attempt_id=attempt_id, span='plan.execute_analysis_layers'):
             layer_failed = False
             for layer_index, node_ids in self._analysis_layers.items():
-                pending_ids = [int(node_id) for node_id in node_ids if self._node_status.get(int(node_id)) == NodeExecutionStatus.PENDING]
+                pending_ids = [int(node_id) for node_id in node_ids if self._get_node_status(int(node_id)) == NodeExecutionStatus.PENDING]
                 if not pending_ids:
                     continue
                 if layer_failed:
@@ -2272,28 +2116,28 @@ class PlanExecutorInterpreter:
                     self.plan_id,
                     len(pending_ids),
                 )
-                asyncio.run(self._run_layer_nodes(pending_ids))
-                layer_failed = any(self._node_status.get(int(node_id)) == NodeExecutionStatus.FAILED for node_id in pending_ids)
+                self._run_layer_nodes(pending_ids)
+                layer_failed = any(self._get_node_status(int(node_id)) == NodeExecutionStatus.FAILED for node_id in pending_ids)
 
             if layer_failed:
                 for later_node_ids in self._analysis_layers.values():
                     for node_id in later_node_ids:
-                        if self._node_status.get(int(node_id)) == NodeExecutionStatus.PENDING:
-                            self._node_status[int(node_id)] = NodeExecutionStatus.SKIPPED
-                if report_node_id is not None and self._node_status.get(int(report_node_id)) == NodeExecutionStatus.PENDING:
-                    self._node_status[int(report_node_id)] = NodeExecutionStatus.SKIPPED
+                        if self._get_node_status(int(node_id)) == NodeExecutionStatus.PENDING:
+                            self._set_node_status(int(node_id), NodeExecutionStatus.SKIPPED)
+                if report_node_id is not None and self._get_node_status(int(report_node_id)) == NodeExecutionStatus.PENDING:
+                    self._set_node_status(int(report_node_id), NodeExecutionStatus.SKIPPED)
 
         if finalize:
             return self._finalize_plan_execution_result(started_at=started_at, attempt_id=attempt_id)
         return PlanExecutionResult(
             plan_id=self.plan_id,
             plan_title=self.tree.title,
-            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status.values()),
+            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status_snapshot().values()),
             total_nodes=len(self.tree.nodes),
-            completed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.COMPLETED),
-            failed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.FAILED),
-            skipped_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.SKIPPED),
-            node_records=dict(self._node_records),
+            completed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.COMPLETED),
+            failed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.FAILED),
+            skipped_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.SKIPPED),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,
@@ -2319,9 +2163,10 @@ class PlanExecutorInterpreter:
             self._seed_node_records_from_artifacts()
 
         target_node_id = self._resolve_report_node_id(report_node_id)
-        if force_rerun or self._node_status.get(target_node_id) != NodeExecutionStatus.COMPLETED:
-            self._node_status[target_node_id] = NodeExecutionStatus.PENDING
-            self._node_records.pop(target_node_id, None)
+        if force_rerun or self._get_node_status(target_node_id) != NodeExecutionStatus.COMPLETED:
+            with self._execution_state_lock:
+                self._node_status[target_node_id] = NodeExecutionStatus.PENDING
+                self._node_records.pop(target_node_id, None)
 
         with trace_context(trace_id=self.trace_id, attempt_id=attempt_id, span='plan.execute_report_only'):
             self._execute_single_node(
@@ -2333,12 +2178,12 @@ class PlanExecutorInterpreter:
         return PlanExecutionResult(
             plan_id=self.plan_id,
             plan_title=self.tree.title,
-            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status.values()),
+            success=not any(status == NodeExecutionStatus.FAILED for status in self._node_status_snapshot().values()),
             total_nodes=len(self.tree.nodes),
-            completed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.COMPLETED),
-            failed_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.FAILED),
-            skipped_nodes=sum(1 for status in self._node_status.values() if status == NodeExecutionStatus.SKIPPED),
-            node_records=dict(self._node_records),
+            completed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.COMPLETED),
+            failed_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.FAILED),
+            skipped_nodes=sum(1 for status in self._node_status_snapshot().values() if status == NodeExecutionStatus.SKIPPED),
+            node_records=self._node_records_snapshot(),
             all_generated_files=list(dict.fromkeys(self._all_generated_files)),
             report_path=str(self._analysis_report_path),
             started_at=started_at,

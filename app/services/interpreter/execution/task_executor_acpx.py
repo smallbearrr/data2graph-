@@ -30,6 +30,9 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskExecutionResult,
     TaskType,
 )
+from app.config import env_flags
+from app.services.interpreter.execution.artifact_validator import ArtifactValidator
+from app.services.interpreter.execution import acpx_support
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,15 @@ _MODEL_T = TypeVar("_MODEL_T", bound=BaseModel)
 
 
 class TaskExecutorACPXMixin:
+
+    # Pure helpers moved to a dedicated module; these bindings keep the
+    # historical self._x(...) call sites working unchanged.
+
+    _normalize_acpx_payload_nulls = staticmethod(acpx_support._normalize_acpx_payload_nulls)
+    _visual_repair_slug = staticmethod(acpx_support._visual_repair_slug)
+    _critic_feedback_is_path_only = staticmethod(acpx_support._critic_feedback_is_path_only)
+    _critic_feedback_is_single_category_distribution_only = staticmethod(acpx_support._critic_feedback_is_single_category_distribution_only)
+
     _ACPX_AGENT_ALIASES: Dict[str, str] = {
         "acpx": "codex",
         "acpx_agent": "codex",
@@ -65,17 +77,13 @@ class TaskExecutorACPXMixin:
     }
 
     def _resolve_code_executor_backend(self) -> str:
-        raw = str(
-            os.getenv("ANALYSIS_EXECUTOR_BACKEND")
-            or os.getenv("CODE_EXECUTOR_BACKEND")
-            or "acpx"
-        ).strip().lower()
+        raw = env_flags.analysis_executor_backend()
         self.acpx_agent_name = None
         if raw.startswith("acpx:"):
             agent = str(raw.split(":", 1)[1] or "").strip().lower()
             self.acpx_agent_name = self._ACPX_AGENT_ALIASES.get(agent, agent or "codex")
             return "acpx"
-        agent_hint = str(os.getenv("ACPX_AGENT") or "").strip().lower()
+        agent_hint = env_flags.acpx_agent()
         if raw == "acpx":
             self.acpx_agent_name = self._ACPX_AGENT_ALIASES.get(agent_hint, agent_hint or "codex")
             return "acpx"
@@ -89,7 +97,7 @@ class TaskExecutorACPXMixin:
         )
 
     def _acpx_timeout_sec(self, fallback: int) -> int:
-        env_value = self._parse_positive_int_env("ACPX_TIMEOUT_SEC")
+        env_value = env_flags.acpx_timeout_sec()
         return max(1, env_value or int(fallback))
 
     def _acpx_node_timeout_sec(
@@ -104,20 +112,16 @@ class TaskExecutorACPXMixin:
         return max(int(minimum), self._acpx_timeout_sec(fallback))
 
     def _acpx_fast_visualization_enabled(self) -> bool:
-        return self._read_bool_env("ACPX_FAST_VISUALIZATION", default=False)
+        return env_flags.acpx_fast_visualization()
 
     def _acpx_max_turns(self) -> int:
-        return max(1, self._parse_positive_int_env("ACPX_MAX_TURNS") or 24)
+        return env_flags.acpx_max_turns()
 
     def _acpx_model(self) -> Optional[str]:
-        raw = str(os.getenv("ACPX_MODEL", "") or "").strip()
-        return raw or None
+        return env_flags.acpx_model()
 
     def _acpx_allowed_tools(self) -> Optional[str]:
-        raw = os.getenv("ACPX_ALLOWED_TOOLS")
-        if raw is None:
-            return None
-        return str(raw).strip()
+        return env_flags.acpx_allowed_tools()
 
     def _acpx_cwd(self) -> str:
         return self._code_workspace_directory()
@@ -144,7 +148,7 @@ class TaskExecutorACPXMixin:
         task_title: str,
         stage: str,
     ) -> ACPXInvocationResult:
-        agent = str(getattr(self, "acpx_agent_name", None) or os.getenv("ACPX_AGENT") or "codex").strip().lower()
+        agent = str(getattr(self, "acpx_agent_name", None) or env_flags.acpx_agent() or "codex").strip().lower()
         agent = self._ACPX_AGENT_ALIASES.get(agent, agent or "codex")
         payload = self._acpx_run_tool()._run(
             prompt=prompt,
@@ -188,37 +192,6 @@ class TaskExecutorACPXMixin:
         payload = self._normalize_acpx_payload_nulls(payload)
         return model_cls.model_validate(payload)
 
-    @staticmethod
-    def _normalize_acpx_payload_nulls(payload: Dict[str, Any]) -> Dict[str, Any]:
-        normalized = dict(payload)
-        for key in (
-            "status",
-            "summary",
-            "methods",
-            "error",
-            "plot_family",
-            "visual_goal",
-            "visualization_role",
-            "revised_plot_spec",
-        ):
-            if normalized.get(key) is None:
-                normalized[key] = ""
-        for key in (
-            "artifacts",
-            "key_results",
-            "warnings",
-            "figure_plans",
-            "implementation_notes",
-            "artifact_requirements",
-            "quality_checks",
-            "critic_issues",
-            "approved_artifacts",
-        ):
-            if normalized.get(key) is None:
-                normalized[key] = []
-        if normalized.get("retry_recommended") is None:
-            normalized["retry_recommended"] = False
-        return normalized
 
     def _coerce_acpx_output_from_invocation(
         self,
@@ -404,10 +377,6 @@ class TaskExecutorACPXMixin:
             "missing_required_paths": self._uniq_str_list(missing_required),
         }
 
-    @staticmethod
-    def _visual_repair_slug(text: str, *, default: str = "visual_task") -> str:
-        slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(text or "").strip().lower()).strip("._-")
-        return slug[:96] or default
 
     def _visual_repair_history_dir(self, task_title: str) -> Path:
         return Path(self.output_dir) / "visual_audit_repair_history" / self._visual_repair_slug(task_title)
@@ -438,8 +407,8 @@ class TaskExecutorACPXMixin:
                     source = output_root / artifact_text
                 try:
                     source = source.resolve()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("_snapshot_visual_repair_artifacts: suppressed error: %s", exc)
                 source_key = str(source)
                 if source_key in seen_sources or not source.is_file():
                     continue
@@ -477,8 +446,8 @@ class TaskExecutorACPXMixin:
                 source = Path(source_text)
                 try:
                     source = source.resolve()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("_snapshot_visual_repair_artifacts: suppressed error: %s", exc)
                 source_key = str(source)
                 if source_key in seen_code_sources or not source.is_file():
                     continue
@@ -556,42 +525,6 @@ class TaskExecutorACPXMixin:
             logger.warning("Failed to write visual repair history manifest for %s: %s", task_title, exc)
             return None
 
-    @staticmethod
-    def _critic_feedback_is_path_only(summary: str, issues: List[str]) -> bool:
-        texts = [str(summary or "").strip(), *[str(item or "").strip() for item in issues]]
-        texts = [text for text in texts if text]
-        if not texts:
-            return False
-        path_markers = [
-            "missing",
-            "path",
-            "file",
-            "artifact",
-            "filename",
-            "saved to",
-            "canonical",
-            "directory",
-        ]
-        non_path_markers = [
-            "single category",
-            "uninformative",
-            "plot family",
-            "ordering",
-            "benchmark",
-            "legend",
-            "axis",
-            "threshold",
-            "label",
-            "distribution",
-            "comparison",
-        ]
-        for text in texts:
-            lower = text.lower()
-            if any(token in lower for token in non_path_markers):
-                return False
-            if not any(token in lower for token in path_markers):
-                return False
-        return True
 
     def _critic_feedback_is_false_missing_artifact_claim(
         self,
@@ -647,48 +580,6 @@ class TaskExecutorACPXMixin:
         ]
         return not any(marker in joined for marker in fatal_visual_markers)
 
-    @staticmethod
-    def _critic_feedback_is_single_category_distribution_only(summary: str, issues: List[str]) -> bool:
-        texts = [str(summary or "").strip(), *[str(item or "").strip() for item in issues]]
-        texts = [text for text in texts if text]
-        if not texts:
-            return False
-        joined = " ".join(t.lower() for t in texts)
-        required_marker_groups = [
-            ("single category",),
-            ("single-bar", "100%"),
-            ("homogeneous data",),
-            ("multiple categories",),
-            ("relative proportions",),
-            ("distribution shape",),
-            ("spread and outliers",),
-            ("conflict prevalence",),
-            ("upstream data extraction issues",),
-        ]
-        disallowed_markers = [
-            "missing",
-            "path",
-            "file",
-            "artifact",
-            "legend",
-            "axis",
-            "threshold",
-            "label",
-            "cropped",
-            "resolution",
-            "overlap",
-            "color",
-        ]
-        saw_single_category = False
-        for text in texts:
-            lower = text.lower()
-            if any(token in lower for token in ("single category", "single-bar", "homogeneous data")):
-                saw_single_category = True
-            if any(token in lower for token in disallowed_markers):
-                return False
-        if not saw_single_category:
-            return False
-        return any(all(token in joined for token in group) for group in required_marker_groups)
 
     @staticmethod
     def _critic_feedback_is_nonfatal_visual_revision(summary: str, issues: List[str]) -> bool:
@@ -778,7 +669,8 @@ class TaskExecutorACPXMixin:
                 continue
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                logger.debug("_results_indicate_single_category_distribution: suppressed error: %s", exc)
                 continue
             stack = [payload]
             while stack:
@@ -806,7 +698,7 @@ class TaskExecutorACPXMixin:
         figure_reference_block: str = "",
         figure_planner_spec: str = "",
     ) -> str:
-        prompt = self._build_crewai_code_execution_prompt(
+        prompt = self._build_code_execution_prompt(
             task_title=task_title,
             task_description=task_description,
             subtask_results=subtask_results,
@@ -875,6 +767,15 @@ class TaskExecutorACPXMixin:
         )
         return prompt
 
+    @property
+    def _artifact_validator(self) -> ArtifactValidator:
+        """Lazily bound so __new__-constructed executors (tests) still work."""
+        validator = getattr(self, "_artifact_validator_cache", None)
+        if validator is None or validator.output_dir != Path(self.output_dir):
+            validator = ArtifactValidator(self.output_dir)
+            self._artifact_validator_cache = validator
+        return validator
+
     def _validate_acpx_analysis_artifact_content(
         self,
         *,
@@ -882,118 +783,11 @@ class TaskExecutorACPXMixin:
         task_description: str,
         persisted_artifacts: List[str],
     ) -> List[str]:
-        task_text = f"{task_title}\n{task_description}".lower()
-        if not any(token in task_text for token in ("cna", "copy-number", "copy number", "copy_number", "seg.mean")):
-            return []
-
-        try:
-            import pandas as pd
-        except Exception:
-            return []
-
-        output_dir = Path(self.output_dir)
-        issues: List[str] = []
-        coordinate_tokens = {
-            "chrom",
-            "chromosome",
-            "chr",
-            "start",
-            "end",
-            "bin_start",
-            "bin_end",
-            "loc.start",
-            "loc.end",
-            "num.mark",
-            "num_mark",
-            "position",
-            "pos",
-        }
-        preferred_value_tokens = (
-            "cna",
-            "copy",
-            "seg.mean",
-            "seg_mean",
-            "segment_mean",
-            "average",
-            "mean",
-            "gain",
-            "loss",
-            "frac",
-            "fraction",
-            "frequency",
+        return self._artifact_validator._validate_acpx_analysis_artifact_content(
+            task_title=task_title,
+            task_description=task_description,
+            persisted_artifacts=persisted_artifacts,
         )
-        coordinate_only_numeric_tokens = coordinate_tokens | {
-            "bin",
-            "bin_idx",
-            "bin_index",
-            "bin_id",
-            "idx",
-            "index",
-        }
-        saw_cna_artifact = False
-        saw_signal_table = False
-
-        for artifact in persisted_artifacts:
-            normalized = self._normalize_path_text(str(artifact))
-            path = output_dir / normalized
-            basename = path.name.lower()
-            if path.suffix.lower() not in {".tsv", ".csv"}:
-                continue
-            if not any(token in basename for token in ("cna", "copy", "seg")):
-                continue
-            if not path.is_file():
-                continue
-            saw_cna_artifact = True
-
-            try:
-                frame = pd.read_csv(path, sep="\t" if path.suffix.lower() == ".tsv" else ",")
-            except Exception as exc:
-                issues.append(f"{normalized} could not be parsed for CNA content validation: {exc}")
-                continue
-            if frame.empty:
-                issues.append(f"{normalized} is empty but was reported as a CNA/copy-number result.")
-                continue
-
-            value_columns = [
-                column
-                for column in frame.columns
-                if any(token in str(column).lower() for token in preferred_value_tokens)
-            ]
-            if not value_columns:
-                value_columns = [
-                    column
-                    for column in frame.select_dtypes(include="number").columns
-                    if str(column).lower() not in coordinate_only_numeric_tokens
-                ]
-            if not value_columns:
-                numeric_columns = list(frame.select_dtypes(include="number").columns)
-                if numeric_columns and all(
-                    str(column).lower() in coordinate_only_numeric_tokens
-                    for column in numeric_columns
-                ):
-                    # Files such as cna_genomic_bins_1mb.tsv are coordinate scaffolds
-                    # consumed by later signal tables. They are valid artifacts, but
-                    # should not be treated as aggregate copy-number signal tables.
-                    continue
-                issues.append(f"{normalized} has no detectable numeric CNA/copy-number signal column.")
-                continue
-
-            saw_signal_table = True
-            non_missing = 0
-            for column in value_columns:
-                series = pd.to_numeric(frame[column], errors="coerce")
-                non_missing += int(series.notna().sum())
-            if non_missing == 0:
-                issues.append(
-                    f"{normalized} has CNA/copy-number signal columns {value_columns} but all values are missing/NaN."
-                )
-
-        if saw_cna_artifact and not saw_signal_table:
-            issues.append(
-                "No reported CNA/copy-number artifact had a detectable non-coordinate signal column."
-            )
-
-        return self._uniq_str_list(issues)
 
     def _existing_task_declared_artifacts(
         self,
@@ -1001,23 +795,12 @@ class TaskExecutorACPXMixin:
         task_title: str,
         task_description: str,
     ) -> List[str]:
-        text = "\n".join([str(task_title or ""), str(task_description or "")])
-        if not text:
-            return []
-        pattern = re.compile(
-            r"(?<![\w./-])((?:results|scripts)/[A-Za-z0-9][A-Za-z0-9_./()+-]*"
-            r"\.(?:png|jpg|jpeg|svg|pdf|csv|tsv|json|txt|bed|bedpe|gz|py))"
+        return self._artifact_validator._existing_task_declared_artifacts(
+            task_title=task_title,
+            task_description=task_description,
         )
-        discovered: List[str] = []
-        output_dir = Path(self.output_dir)
-        for match in pattern.finditer(text):
-            normalized = self._normalize_path_text(match.group(1))
-            if not normalized:
-                continue
-            path = output_dir / normalized
-            if path.exists() and path.is_file():
-                discovered.append(normalized)
-        return self._uniq_str_list(discovered)
+
+
 
     def _acpx_backend_trace(
         self,
@@ -1292,12 +1075,12 @@ class TaskExecutorACPXMixin:
                         "coerced_from_invocation_after_guardrail_error": True,
                         "guardrail_error": str(exc),
                     }
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("_kickoff_acpx_analysis_crew: suppressed error: %s", exc)
                 try:
                     setattr(exc, "acpx_invocation", invocation)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("_kickoff_acpx_analysis_crew: suppressed error: %s", exc)
             raise
         tasks_output = list(getattr(result, "tasks_output", None) or [])
         if not tasks_output:
@@ -1560,8 +1343,8 @@ class TaskExecutorACPXMixin:
                         "critic": critic_invocation_holder.get("invocation"),
                     },
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("_kickoff_acpx_visualization_crew: suppressed error: %s", exc)
             raise
         tasks_output = list(getattr(result, "tasks_output", None) or [])
         if len(tasks_output) < 3:
@@ -1604,15 +1387,15 @@ class TaskExecutorACPXMixin:
         if execution_mode not in {"foreground", "background"}:
             execution_mode = "foreground"
 
-        max_attempts = self._crewai_code_max_attempts()
-        retry_policy = self._build_crewai_code_retry_policy(max_attempts=max_attempts)
+        max_attempts = self._code_exec_max_attempts()
+        retry_policy = self._build_code_exec_retry_policy(max_attempts=max_attempts)
         max_attempts = retry_policy.max_attempts
         profile_timeout = self._parse_positive_int(
             str((timeout_decision or {}).get("approved_timeout_sec", ""))
         )
         default_timeout = self._acpx_node_timeout_sec(
             profile_timeout=profile_timeout,
-            fallback=self._crewai_code_timeout_sec(),
+            fallback=self._code_exec_timeout_sec(),
             minimum=180,
         )
         max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or max(default_timeout, 1200)
@@ -1758,7 +1541,7 @@ class TaskExecutorACPXMixin:
                 if isinstance(raw_artifacts, str):
                     raw_artifacts = [raw_artifacts]
                 artifacts = self._uniq_str_list(raw_artifacts if isinstance(raw_artifacts, list) else [])
-                artifact_sync = self._sync_crewai_artifacts_to_output(artifacts)
+                artifact_sync = self._sync_workspace_artifacts_to_output(artifacts)
                 task_declared_artifacts = self._existing_task_declared_artifacts(
                     task_title=task_title,
                     task_description=task_description,
@@ -1951,7 +1734,7 @@ class TaskExecutorACPXMixin:
                     critic_payload["retry_recommended"] = False
                 if failed:
                     last_error = explicit_error or summary or "Visualization ACPX execution reported failure."
-                    category = self._categorize_crewai_code_error(last_error)
+                    category = self._categorize_code_exec_error(last_error)
                 elif merged_retry:
                     category = ExecutionErrorCategory.RUNTIME
                     combined_issues = self._uniq_str_list(
@@ -2103,7 +1886,7 @@ class TaskExecutorACPXMixin:
                         timeout_decision=timeout_decision,
                     )
 
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,
@@ -2141,7 +1924,7 @@ class TaskExecutorACPXMixin:
                     executor_invocation = invocation_bundle.get("executor")
                     critic_invocation = invocation_bundle.get("critic")
                 last_error = f"{current_stage}: {exc}"
-                category = self._categorize_crewai_code_error(last_error)
+                category = self._categorize_code_exec_error(last_error)
                 attempt_debug.append(
                     {
                         "attempt": attempt,
@@ -2210,7 +1993,7 @@ class TaskExecutorACPXMixin:
                         ),
                     }
                 )
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,
@@ -2327,10 +2110,10 @@ class TaskExecutorACPXMixin:
         if execution_mode not in {"foreground", "background"}:
             execution_mode = "foreground"
 
-        max_attempts = self._crewai_code_max_attempts()
-        retry_policy = self._build_crewai_code_retry_policy(max_attempts=max_attempts)
+        max_attempts = self._code_exec_max_attempts()
+        retry_policy = self._build_code_exec_retry_policy(max_attempts=max_attempts)
         max_attempts = retry_policy.max_attempts
-        results_dir = self._crewai_results_path()
+        results_dir = self._workspace_results_path()
         scripts_dir = Path(self.output_dir) / "scripts"
         try:
             results_dir.mkdir(parents=True, exist_ok=True)
@@ -2348,7 +2131,7 @@ class TaskExecutorACPXMixin:
         )
         default_timeout = self._acpx_node_timeout_sec(
             profile_timeout=profile_timeout,
-            fallback=self._crewai_code_timeout_sec(),
+            fallback=self._code_exec_timeout_sec(),
             minimum=60,
         )
         max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or default_timeout
@@ -2368,7 +2151,7 @@ class TaskExecutorACPXMixin:
         last_category = ExecutionErrorCategory.UNKNOWN
         retry_guidance = ""
         critic_retry_count = 0
-        critic_retry_limit = self._parse_positive_int_env("FIGURE_CRITIC_MAX_REPAIRS")
+        critic_retry_limit = env_flags.figure_critic_max_repairs()
         if critic_retry_limit is None:
             critic_retry_limit = max(1, max_attempts - 1)
         critic_retry_limit = max(1, min(int(critic_retry_limit), max(1, max_attempts - 1)))
@@ -2518,7 +2301,7 @@ class TaskExecutorACPXMixin:
                         if normalized:
                             artifacts.append(normalized)
                 artifacts = self._uniq_str_list(artifacts)
-                artifact_sync = self._sync_crewai_artifacts_to_output(artifacts)
+                artifact_sync = self._sync_workspace_artifacts_to_output(artifacts)
                 task_declared_artifacts = self._existing_task_declared_artifacts(
                     task_title=task_title,
                     task_description=task_description,
@@ -2604,8 +2387,8 @@ class TaskExecutorACPXMixin:
 
                 if failed:
                     last_error = explicit_error or summary or "ACPX analysis agent reported failure."
-                    category = self._categorize_crewai_code_error(last_error)
-                    action = self._resolve_crewai_code_retry_action(
+                    category = self._categorize_code_exec_error(last_error)
+                    action = self._resolve_code_exec_retry_action(
                         policy=retry_policy,
                         category=category,
                         attempt=attempt,
@@ -2852,7 +2635,7 @@ class TaskExecutorACPXMixin:
                     except Exception:
                         invocation_parsed = {}
                 last_error = str(exc)
-                category = self._categorize_crewai_code_error(last_error)
+                category = self._categorize_code_exec_error(last_error)
                 attempt_debug.append(
                     {
                         "attempt": attempt,
@@ -2884,7 +2667,7 @@ class TaskExecutorACPXMixin:
                         ),
                     }
                 )
-                action = self._resolve_crewai_code_retry_action(
+                action = self._resolve_code_exec_retry_action(
                     policy=retry_policy,
                     category=category,
                     attempt=attempt,

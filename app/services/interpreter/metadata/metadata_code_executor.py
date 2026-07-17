@@ -139,6 +139,7 @@ class MetadataCodeExecutor:
             )
             
         except Exception as e:
+            logger.debug("execute: suppressed error: %s", e)
             return ExecutionResult(
                 success=False,
                 result=None,

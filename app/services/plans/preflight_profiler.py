@@ -61,7 +61,8 @@ def _safe_decode_text(path: Path, max_chars: int = 4000) -> str:
         try:
             with open(path, "r", encoding=encoding, errors="replace") as fh:
                 return fh.read(max_chars)
-        except Exception:
+        except Exception as exc:
+            logger.debug("_safe_decode_text: suppressed error: %s", exc)
             continue
     return ""
 
@@ -74,7 +75,8 @@ def _relative_group(path: Path, root: Path) -> str:
         if len(rel.parts) == 1:
             return "."
         return rel.parts[0]
-    except Exception:
+    except Exception as exc:
+        logger.debug("_relative_group: suppressed error: %s", exc)
         return "."
 
 

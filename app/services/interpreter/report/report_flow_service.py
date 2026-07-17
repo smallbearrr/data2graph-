@@ -5,12 +5,13 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from app.services.interpreter.protocols import ReportFlowOwner
 
 logger = logging.getLogger(__name__)
 
 
 class ReportFlowService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportFlowOwner) -> None:
         self.owner = owner
 
     @staticmethod
@@ -128,8 +129,8 @@ class ReportFlowService:
                 generated_files.append(Path(file_path).as_posix())
         try:
             generated_files.extend(self.owner._list_generated_result_figures(max_figures=24))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("run_report_deep_research: suppressed error: %s", exc)
         try:
             payload = agent.run(
                 task_title=task_title,
@@ -308,5 +309,6 @@ class ReportFlowService:
             if not path.exists():
                 return None
             return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            logger.debug("read_json_file: suppressed error: %s", exc)
             return None

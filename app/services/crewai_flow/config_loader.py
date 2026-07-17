@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 
 import yaml
+import logging
+
+logger = logging.getLogger(__name__)
 
 try:
     from crewai.skills import activate_skill, discover_skills  # type: ignore
@@ -150,7 +153,7 @@ class CrewAIConfigMixin:
                 if discovered:
                     activated.extend(activate_skill(skill) for skill in discovered)
                     continue
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("_resolve_skill_paths: suppressed error: %s", exc)
             activated.append(path)
         return activated

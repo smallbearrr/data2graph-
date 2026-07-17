@@ -929,7 +929,8 @@ def _resolve_output_figure_path(output_root: Path, raw_path: str) -> Optional[Pa
         try:
             if candidate.exists() and candidate.is_file():
                 return candidate.resolve()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_resolve_output_figure_path: suppressed error: %s", exc)
             continue
     return None
 
@@ -941,7 +942,8 @@ def _canonical_output_figure_path(output_root: Path, raw_path: str) -> str:
         return normalized
     try:
         return absolute_path.relative_to(output_root).as_posix()
-    except Exception:
+    except Exception as exc:
+        logger.debug("_canonical_output_figure_path: suppressed error: %s", exc)
         return absolute_path.as_posix()
 
 
@@ -1497,7 +1499,8 @@ def _safe_read_image_size(path: Path) -> Tuple[Optional[int], Optional[int]]:
         height = int(shape[0])
         width = int(shape[1])
         return width, height
-    except Exception:
+    except Exception as exc:
+        logger.debug("_safe_read_image_size: suppressed error: %s", exc)
         return None, None
 
 
@@ -1513,7 +1516,8 @@ def _json_text(value: Any) -> str:
         return value.strip()
     try:
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
-    except Exception:
+    except Exception as exc:
+        logger.debug("_json_text: suppressed error: %s", exc)
         return str(value)
 
 
@@ -1522,7 +1526,8 @@ def _read_json(path: Path) -> Any:
         return {}
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        logger.warning("_read_json: suppressed error: %s", exc)
         return {}
 
 

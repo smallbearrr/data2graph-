@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 def repo_root() -> Path:
@@ -511,7 +514,8 @@ def _find_runner_pid(job_id: str) -> Optional[int]:
             joined = " ".join(str(part) for part in cmdline if part)
             if "streamlit_job_runner.py" in joined and marker in joined:
                 return int(proc.info["pid"])
-    except Exception:
+    except Exception as exc:
+        logger.debug("_find_runner_pid: suppressed error: %s", exc)
         return None
     return None
 

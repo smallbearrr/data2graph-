@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Type
 
@@ -14,6 +15,7 @@ from app.services.interpreter.report.report_json_contract import (
     ReportOutlineContract,
     extract_json_object,
 )
+from app.services.interpreter.report.report_rounds import parse_report_round_limit
 from app.services.observability import bind_trace
 
 from crewai.llm import LLM as CrewAILLM  # type: ignore
@@ -604,8 +606,11 @@ class ChapterDraftStage(_ConfiguredReportAgent):
         background_numeric_policy = str(profile.get("background_numeric_policy", "forbid")).strip().lower()
         results_numeric_policy = str(profile.get("results_numeric_policy", "require")).strip().lower()
         judge_enabled = self.executor._read_bool_env("REPORT_JUDGE_ENABLED", default=True)
-        max_rewrite_rounds = self.executor._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 4
-        max_rewrite_rounds = max(0, min(max_rewrite_rounds, 5))
+        max_rewrite_rounds = parse_report_round_limit(
+            os.getenv("REPORT_JUDGE_MAX_REWRITE_ROUNDS"),
+            default=4,
+            maximum=5,
+        )
 
         context = {
             "task_title": task_title,

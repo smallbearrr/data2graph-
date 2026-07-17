@@ -46,7 +46,7 @@ app/
 │   │   ├── execution/
 │   │   │   ├── plan_execute.py        # PlanExecutorInterpreter
 │   │   │   ├── plan_node_execution_service.py
-│   │   │   ├── task_executer.py       # TaskExecutor facade
+│   │   │   ├── task_executor.py       # TaskExecutor facade
 │   │   │   ├── task_execution_services.py
 │   │   │   ├── task_executor_acpx.py  # ACPX 代码执行 backend
 │   │   │   └── task_executor_types.py
@@ -288,7 +288,7 @@ for layer in analysis_layers:
 
 ### 5.4 TaskExecutor 路由
 
-`TaskExecutor` 定义在 `app/services/interpreter/execution/task_executer.py`，实际执行由 `task_execution_services.py` 中的 `NodeExecutionService` 路由：
+`TaskExecutor` 定义在 `app/services/interpreter/execution/task_executor.py`，实际执行由 `task_execution_services.py` 中的 `NodeExecutionService` 路由：
 
 ```mermaid
 flowchart TD

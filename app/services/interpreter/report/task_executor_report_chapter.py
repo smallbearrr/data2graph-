@@ -15,7 +15,9 @@ from app.services.interpreter.report.report_json_contract import (
     ReportChapterRewriteContract,
     parse_json_contract,
 )
+from app.services.interpreter.report.report_rounds import parse_report_round_limit
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult, TaskType
+from app.services.interpreter.report import chapter_support
 
 logger = logging.getLogger(__name__)
 
@@ -23,72 +25,30 @@ logger = logging.getLogger(__name__)
 class TaskExecutorReportChapterMixin:
     """Report chapter drafting and judge aggregation methods for TaskExecutor."""
 
-    @staticmethod
-    def _report_debug(message: str) -> None:
-        text = f"[report-debug] {message}"
-        logger.info(text)
-        print(text, flush=True)
+    # Pure helpers moved to a dedicated module; these bindings keep the
+    # historical self._x(...) call sites working unchanged.
 
-    @staticmethod
-    def _chapter_notes_map(notes_content: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        notes_map: Dict[str, Dict[str, Any]] = {}
-        for note in notes_content or []:
-            if not isinstance(note, dict):
-                continue
-            note_id = str(note.get("note_id") or "").strip()
-            if not note_id:
-                continue
-            notes_map[note_id] = dict(note)
-        return notes_map
+    _report_debug = staticmethod(chapter_support._report_debug)
+    _chapter_notes_map = staticmethod(chapter_support._chapter_notes_map)
+    _chapter_supporting_paper_cap = staticmethod(chapter_support._chapter_supporting_paper_cap)
+    _chapter_method_paper_cap = staticmethod(chapter_support._chapter_method_paper_cap)
+    _supporting_similarity_tokens = staticmethod(chapter_support._supporting_similarity_tokens)
+    _supporting_trend_markers = staticmethod(chapter_support._supporting_trend_markers)
+    _normalize_numeric_method_paper_citations = staticmethod(chapter_support._normalize_numeric_method_paper_citations)
+    _chapter_prefers_synthesis_support = staticmethod(chapter_support._chapter_prefers_synthesis_support)
+    _extract_visual_review_keywords = staticmethod(chapter_support._extract_visual_review_keywords)
+    _visual_path_stem_variants = staticmethod(chapter_support._visual_path_stem_variants)
+    _visual_score_row_map = staticmethod(chapter_support._visual_score_row_map)
+    _prettify_figure_label = staticmethod(chapter_support._prettify_figure_label)
+    _figure_format_priority = staticmethod(chapter_support._figure_format_priority)
+    _to_float = staticmethod(chapter_support._to_float)
 
-    @staticmethod
-    def _chapter_supporting_paper_cap(chapter_role: str) -> int:
-        role = str(chapter_role or "").strip().lower()
-        if role in {"background", "methods"}:
-            return 4
-        return 2
 
-    @staticmethod
-    def _chapter_method_paper_cap(chapter_role: str) -> int:
-        role = str(chapter_role or "").strip().lower()
-        if role in {"background", "methods"}:
-            return 2
-        return 1
 
-    @staticmethod
-    def _supporting_similarity_tokens(text: str, *, max_tokens: int = 40) -> Set[str]:
-        stopwords = {
-            "the", "and", "for", "with", "from", "that", "this", "into", "using", "used",
-            "were", "was", "are", "our", "their", "these", "those", "than", "then", "into",
-            "results", "result", "study", "analysis", "paper", "chapter", "report", "evidence",
-            "cells", "cell", "data", "datasets", "dataset", "method", "methods",
-        }
-        tokens: List[str] = []
-        seen: Set[str] = set()
-        for token in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", str(text or "").lower()):
-            if token in stopwords or token in seen:
-                continue
-            seen.add(token)
-            tokens.append(token)
-            if len(tokens) >= max_tokens:
-                break
-        return set(tokens)
 
-    @staticmethod
-    def _supporting_trend_markers(text: str) -> Set[str]:
-        lowered = str(text or "").casefold()
-        marker_groups = {
-            "clustering": ["clustering", "cluster", "ari", "nmi", "silhouette"],
-            "robustness": ["robust", "robustness", "stable", "stability", "noise", "noisy", "sparse", "sparsity"],
-            "network_directness": ["direct", "indirect", "association", "associations", "network", "conditional"],
-            "representation": ["representation", "feature", "features", "matrix", "embedding", "degree"],
-            "comparison": ["compare", "comparison", "comparative", "benchmark", "evaluation", "assessment"],
-        }
-        markers: Set[str] = set()
-        for group, terms in marker_groups.items():
-            if any(term in lowered for term in terms):
-                markers.add(group)
-        return markers
+
+
+
 
     def _note_supporting_text(self, note: Dict[str, Any]) -> str:
         metadata = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
@@ -216,63 +176,7 @@ class TaskExecutorReportChapterMixin:
             "is_method_adjacent": is_method_adjacent,
         }
 
-    @staticmethod
-    def _normalize_numeric_method_paper_citations(
-        *,
-        text: str,
-        chapter_role: str,
-        selected_method_paper_ids: List[str],
-        notes_map: Dict[str, Dict[str, Any]],
-    ) -> str:
-        raw_text = str(text or "")
-        if not raw_text:
-            return raw_text
-        role = str(chapter_role or "").strip().lower()
-        if role not in {"background", "methods"}:
-            return raw_text
-        ordered_note_ids = [
-            note_id
-            for note_id in (selected_method_paper_ids or [])
-            if str(note_id).strip() and str(note_id).strip() in notes_map
-        ]
-        if not ordered_note_ids:
-            return raw_text
-        if any(f"[Card {note_id}]" in raw_text for note_id in ordered_note_ids):
-            return raw_text
-        matches = list(re.finditer(r"(?<!Card\s)\[(\d+)\]", raw_text))
-        if not matches:
-            return raw_text
-        ordered_numeric_labels: List[str] = []
-        seen_labels: Set[str] = set()
-        for match in matches:
-            label = str(match.group(1) or "").strip()
-            if not label or label in seen_labels:
-                continue
-            seen_labels.add(label)
-            ordered_numeric_labels.append(label)
-        if not ordered_numeric_labels or len(ordered_numeric_labels) > len(ordered_note_ids):
-            return raw_text
-        label_to_note = {
-            ordered_numeric_labels[idx]: ordered_note_ids[idx]
-            for idx in range(min(len(ordered_numeric_labels), len(ordered_note_ids)))
-        }
-        return re.sub(
-            r"(?<!Card\s)\[(\d+)\]",
-            lambda match: (
-                f"[Card {label_to_note[str(match.group(1) or '').strip()]}]"
-                if str(match.group(1) or "").strip() in label_to_note
-                else match.group(0)
-            ),
-            raw_text,
-        )
 
-    @staticmethod
-    def _chapter_prefers_synthesis_support(chapter_title: str, chapter_goals: List[str]) -> bool:
-        text = " ".join([str(chapter_title or "")] + [str(item or "") for item in (chapter_goals or [])]).casefold()
-        return any(
-            marker in text
-            for marker in ("compare", "comparative", "effectiveness", "benchmark", "synthesize", "synthesis")
-        )
 
     def _prepare_chapter_bundle(
         self,
@@ -524,53 +428,7 @@ class TaskExecutorReportChapterMixin:
             "table_candidates": table_candidates,
         }
 
-    @staticmethod
-    def _extract_visual_review_keywords(*parts: str, max_keywords: int = 12) -> List[str]:
-        stopwords = {
-            "the", "and", "for", "with", "from", "that", "this", "into", "using",
-            "figure", "figures", "table", "tables", "chapter", "results", "result", "analysis",
-            "summary", "section", "report", "grounded", "evidence", "data", "local", "paper",
-        }
-        keywords: List[str] = []
-        seen: Set[str] = set()
-        for part in parts:
-            for token in re.findall(r"[a-zA-Z][a-zA-Z0-9_-]{2,}", str(part or "").lower()):
-                if token in stopwords or token in seen:
-                    continue
-                seen.add(token)
-                keywords.append(token)
-                if len(keywords) >= max_keywords:
-                    return keywords
-        return keywords
 
-    @staticmethod
-    def _visual_path_stem_variants(path: str) -> Set[str]:
-        stem = Path(str(path or "")).stem.lower().strip()
-        if not stem:
-            return set()
-        suffixes = (
-            "_summary",
-            "_figure",
-            "_fig",
-            "_plot",
-            "_chart",
-            "_graphic",
-            "_visualization",
-            "_viz",
-            "_overview",
-        )
-        variants: Set[str] = {stem}
-        queue: List[str] = [stem]
-        while queue:
-            current = queue.pop()
-            for suffix in suffixes:
-                if not current.endswith(suffix):
-                    continue
-                trimmed = current[: -len(suffix)].rstrip("_-")
-                if trimmed and trimmed not in variants:
-                    variants.add(trimmed)
-                    queue.append(trimmed)
-        return variants
 
     def _merge_generated_figure_candidates(
         self,
@@ -705,17 +563,6 @@ class TaskExecutorReportChapterMixin:
         score_rows = [row[3] for row in ranked]
         return self._uniq_str_list(selected), self._uniq_str_list(dropped), score_rows
 
-    @staticmethod
-    def _visual_score_row_map(score_rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        mapped: Dict[str, Dict[str, Any]] = {}
-        for row in score_rows or []:
-            if not isinstance(row, dict):
-                continue
-            path = str(row.get("path") or "").strip()
-            if not path:
-                continue
-            mapped[path] = dict(row)
-        return mapped
 
     def _criticize_chapter_visual_candidates(
         self,
@@ -1081,8 +928,11 @@ class TaskExecutorReportChapterMixin:
             goals_text = "- Summarize key evidence and conclusions for this chapter."
 
         judge_enabled = self._read_bool_env("REPORT_JUDGE_ENABLED", default=True)
-        max_rewrite_rounds = self._parse_positive_int_env("REPORT_JUDGE_MAX_REWRITE_ROUNDS") or 4
-        max_rewrite_rounds = max(0, min(max_rewrite_rounds, 5))
+        max_rewrite_rounds = parse_report_round_limit(
+            os.getenv("REPORT_JUDGE_MAX_REWRITE_ROUNDS"),
+            default=4,
+            maximum=5,
+        )
 
         language_rule = {
             "en": "Write in English only.",
@@ -1835,25 +1685,7 @@ Rules:
         }
         return "\n".join(lines).strip() + "\n", all_urls, appendix_figures, figure_usage
 
-    @staticmethod
-    def _prettify_figure_label(path_text: str) -> str:
-        stem = Path(str(path_text or "")).stem
-        text = re.sub(r"[_\-]+", " ", stem).strip()
-        text = re.sub(r"\s+", " ", text)
-        return text.title() if text else "Figure"
 
-    @staticmethod
-    def _figure_format_priority(path_text: str) -> int:
-        ext = Path(str(path_text or "")).suffix.lower()
-        priorities = {
-            ".png": 0,
-            ".jpg": 1,
-            ".jpeg": 1,
-            ".webp": 2,
-            ".svg": 3,
-            ".pdf": 9,
-        }
-        return priorities.get(ext, 5)
 
     def _figure_display_identity(self, path_text: str) -> str:
         normalized = self._normalize_path_text(str(path_text or ""))
@@ -2383,12 +2215,6 @@ Rules:
         lines.append("")
         return "\n".join(lines)
 
-    @staticmethod
-    def _to_float(value: Any, default: float = 0.0) -> float:
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return float(default)
 
     def _build_pipeline_timing_v1(
         self,

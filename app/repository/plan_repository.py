@@ -1143,7 +1143,8 @@ def _loads_json(raw: Optional[str]) -> Dict[str, Any]:
     try:
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except Exception as exc:
+        logger.debug("_loads_json: suppressed error: %s", exc)
         return {}
 
 
@@ -1153,21 +1154,24 @@ def _loads_json_list(raw: Optional[str]) -> List[Any]:
     try:
         data = json.loads(raw)
         return data if isinstance(data, list) else []
-    except Exception:
+    except Exception as exc:
+        logger.debug("_loads_json_list: suppressed error: %s", exc)
         return []
 
 
 def _dump_json(data: Optional[Dict[str, Any]]) -> str:
     try:
         return json.dumps(data or {}, ensure_ascii=False)
-    except Exception:
+    except Exception as exc:
+        logger.debug("_dump_json: suppressed error: %s", exc)
         return "{}"
 
 
 def _dump_json_list(data: Optional[List[Any]]) -> str:
     try:
         return json.dumps(data or [], ensure_ascii=False)
-    except Exception:
+    except Exception as exc:
+        logger.debug("_dump_json_list: suppressed error: %s", exc)
         return "[]"
 
 

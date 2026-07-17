@@ -19,6 +19,13 @@ from app.services.interpreter.execution.task_executor_types import (
     TaskExecutionPolicy,
     TaskType,
 )
+from app.config import env_flags
+from app.services.interpreter.execution import (
+    error_classification,
+    metric_plan_support,
+    plot_inference,
+    visual_repair_support,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,29 +33,49 @@ logger = logging.getLogger(__name__)
 class TaskExecutorCoreMixin:
     """Shared TaskExecutor helpers for CrewAI-oriented code execution and retrieval."""
 
-    _SCIENTIFIC_COLOR_STYLE_CONTRACT = (
-        "Use a low-saturation cool-toned scientific color style, with only one restrained "
-        "warm accent color for highlighting key results. Avoid rainbow palettes, neon colors, "
-        "highly saturated colors, and decorative color schemes."
-    )
+    # Pure helpers live in dedicated modules; these bindings keep the
+    # historical self._x(...) call sites working unchanged.
 
-    _COMPLEX_VISUAL_TYPES = {
-        "matrix-link-composite",
-        "circos",
-        "chord",
-        "network",
-        "pathway-network",
-        "sankey",
-        "alluvial",
-        "parallel-sets",
-        "clustered-matrix",
-        "upset",
-        "hierarchy",
-        "multivariate",
-        "spatial-genomic-track",
-        "temporal-flow",
-        "composite",
-    }
+    _parse_error_category_token = staticmethod(error_classification._parse_error_category_token)
+    _classify_execution_error_text = staticmethod(error_classification._classify_execution_error_text)
+    _decide_retry_action = staticmethod(error_classification._decide_retry_action)
+    _clamp_timeout_seconds = staticmethod(error_classification._clamp_timeout_seconds)
+    _next_timeout_from_ladder = staticmethod(error_classification._next_timeout_from_ladder)
+    _parse_category_set_env = staticmethod(error_classification._parse_category_set_env)
+    _parse_category_limits_env = staticmethod(error_classification._parse_category_limits_env)
+    _build_execution_policy = staticmethod(error_classification._build_execution_policy)
+    _categorize_code_execution_error = staticmethod(error_classification._categorize_code_execution_error)
+    _build_code_execution_retry_policy = staticmethod(error_classification._build_code_execution_retry_policy)
+    _resolve_code_execution_retry_action = staticmethod(error_classification._resolve_code_execution_retry_action)
+    _build_code_execution_retry_guidance = staticmethod(error_classification._build_code_execution_retry_guidance)
+    _build_code_exec_retry_policy = staticmethod(error_classification._build_code_exec_retry_policy)
+    _resolve_code_exec_retry_action = staticmethod(error_classification._resolve_code_exec_retry_action)
+    _categorize_code_exec_error = staticmethod(error_classification._categorize_code_exec_error)
+    _build_code_exec_retry_guidance = staticmethod(error_classification._build_code_exec_retry_guidance)
+    _text_has_any = staticmethod(plot_inference._text_has_any)
+    _scientific_color_style_contract = staticmethod(plot_inference._scientific_color_style_contract)
+    _normalize_complex_visual_type = staticmethod(plot_inference._normalize_complex_visual_type)
+    _infer_complex_visual_type = staticmethod(plot_inference._infer_complex_visual_type)
+    _complex_visual_goal = staticmethod(plot_inference._complex_visual_goal)
+    _plot_family_for_complex_visual_type = staticmethod(plot_inference._plot_family_for_complex_visual_type)
+    _complex_visual_contract_block = staticmethod(plot_inference._complex_visual_contract_block)
+    _looks_like_plotting_task_text = staticmethod(plot_inference._looks_like_plotting_task_text)
+    _infer_plot_family = staticmethod(plot_inference._infer_plot_family)
+    _infer_plot_goal = staticmethod(plot_inference._infer_plot_goal)
+    _infer_visualization_role = staticmethod(plot_inference._infer_visualization_role)
+    _normalize_figure_budget = staticmethod(plot_inference._normalize_figure_budget)
+    _extract_metric_names = staticmethod(metric_plan_support._extract_metric_names)
+    _is_metric_task_generic = staticmethod(metric_plan_support._is_metric_task_generic)
+    _infer_metric_family = staticmethod(metric_plan_support._infer_metric_family)
+    _build_metric_input_signature = staticmethod(metric_plan_support._build_metric_input_signature)
+    _metric_plan_to_prompt_block = staticmethod(metric_plan_support._metric_plan_to_prompt_block)
+    _code_contains_metric_recompute_signal = staticmethod(metric_plan_support._code_contains_metric_recompute_signal)
+    _visual_repair_is_raster_image = staticmethod(visual_repair_support._visual_repair_is_raster_image)
+    _build_figure_critic_retry_guidance = staticmethod(visual_repair_support._build_figure_critic_retry_guidance)
+    _looks_like_visual_quality_audit_task_text = staticmethod(visual_repair_support._looks_like_visual_quality_audit_task_text)
+
+
+
 
     _COMPLEX_VISUAL_PLOT_FAMILIES = {
         "composite",
@@ -57,156 +84,12 @@ class TaskExecutorCoreMixin:
         "pathway-network",
     }
 
-    @classmethod
-    def _scientific_color_style_contract(cls) -> str:
-        return cls._SCIENTIFIC_COLOR_STYLE_CONTRACT
 
-    @classmethod
-    def _normalize_complex_visual_type(cls, value: Any) -> Optional[str]:
-        normalized = str(value or "").strip().lower().replace("_", "-")
-        aliases = {
-            "matrix-link": "matrix-link-composite",
-            "matrix-network": "matrix-link-composite",
-            "correlation-network": "matrix-link-composite",
-            "mantel": "matrix-link-composite",
-            "chord-diagram": "chord",
-            "sankey-diagram": "sankey",
-            "alluvial-diagram": "alluvial",
-            "parallel-categories": "parallel-sets",
-            "clustermap": "clustered-matrix",
-            "clustered-heatmap": "clustered-matrix",
-            "set-overlap": "upset",
-            "upset-plot": "upset",
-            "tree": "hierarchy",
-            "sunburst": "hierarchy",
-            "treemap": "hierarchy",
-            "circle-packing": "hierarchy",
-            "parallel-coordinates": "multivariate",
-            "radar": "multivariate",
-            "spider": "multivariate",
-            "bubble-matrix": "multivariate",
-            "genomic-track": "spatial-genomic-track",
-            "genome-track": "spatial-genomic-track",
-            "streamgraph": "temporal-flow",
-            "river": "temporal-flow",
-        }
-        normalized = aliases.get(normalized, normalized)
-        return normalized if normalized in cls._COMPLEX_VISUAL_TYPES else None
 
-    @staticmethod
-    def _text_has_any(text: str, tokens: tuple[str, ...]) -> bool:
-        return any(token in text for token in tokens)
 
-    @classmethod
-    def _infer_complex_visual_type(cls, *parts: str) -> Optional[str]:
-        text = "\n".join(str(part or "") for part in parts).lower()
-        if not text.strip():
-            return None
-        if cls._text_has_any(text, ("mantel", "matrix-link", "matrix link", "correlation network")):
-            return "matrix-link-composite"
-        if cls._text_has_any(
-            text,
-            ("correlation matrix", "distance matrix", "pairwise matrix", "association matrix"),
-        ) and cls._text_has_any(text, ("arc", "arcs", "link", "links", "edge", "edges", "network", "relationship")):
-            return "matrix-link-composite"
-        if cls._text_has_any(text, ("circos", "circular genome", "circular genomic", "ribbon plot")):
-            return "circos"
-        if cls._text_has_any(text, ("chord diagram", "chord plot")):
-            return "chord"
-        if cls._text_has_any(text, ("sankey", "alluvial", "parallel sets", "parallel categories", "flow diagram")):
-            if "parallel" in text:
-                return "parallel-sets"
-            if "alluvial" in text:
-                return "alluvial"
-            return "sankey"
-        if cls._text_has_any(text, ("source", "target")) and (
-            cls._text_has_any(text, ("flow", "transition", "stage", "stages"))
-            or (
-                cls._text_has_any(text, ("value", "weight"))
-                and cls._text_has_any(text, ("sankey", "alluvial", "flow"))
-            )
-        ):
-            return "sankey"
-        if cls._text_has_any(text, ("edge list", "edges", "node", "nodes", "network", "graph topology", "interaction")):
-            return "pathway-network" if cls._text_has_any(text, ("pathway", "gene", "protein")) else "network"
-        if cls._text_has_any(text, ("clustermap", "clustered heatmap", "dendrogram", "annotation track", "sample x feature", "sample-by-feature")):
-            return "clustered-matrix"
-        if cls._text_has_any(text, ("upset", "set overlap", "set intersection", "multiple sets", "set membership")):
-            return "upset"
-        if cls._text_has_any(text, ("parent-child", "parent child", "taxonomy", "hierarchy", "hierarchical", "sunburst", "treemap", "circle packing")):
-            return "hierarchy"
-        if cls._text_has_any(text, ("parallel coordinates", "radar", "spider", "bubble matrix", "multivariate")):
-            return "multivariate"
-        if cls._text_has_any(text, ("chromosome", "genomic interval", "genome track", "genomic track", "sv link", "structural variant")):
-            return "spatial-genomic-track"
-        if cls._text_has_any(text, ("streamgraph", "river plot", "temporal flow", "timeline with dependencies", "gantt")):
-            return "temporal-flow"
-        if cls._text_has_any(text, ("cluster membership", "membership heatmap")) and cls._text_has_any(text, ("matrix", "heatmap", "network")):
-            return "clustered-matrix"
-        if cls._text_has_any(text, ("multi-panel", "multipanel", "integrated figure", "composite figure")) and cls._text_has_any(
-            text,
-            ("matrix", "network", "flow", "hierarchy", "genomic", "set", "multivariate"),
-        ):
-            return "composite"
-        return None
 
-    @classmethod
-    def _complex_visual_goal(cls, complex_visual_type: str) -> str:
-        goals = {
-            "matrix-link-composite": "Combine a matrix-like association view with explicit relationship arcs or links so pairwise structure and highlighted associations can be read together.",
-            "circos": "Show ordered sectors with sparse explicit links or tracks without inventing unsupported circular relationships.",
-            "chord": "Show weighted pairwise flows or relationships between sectors with readable ribbons or arcs.",
-            "network": "Expose explicit entity relationships using node-link structure rather than reducing the result to isolated bars.",
-            "pathway-network": "Connect biological entities or pathways into a readable mechanism-oriented relationship view.",
-            "sankey": "Show source-target-value flow across stages or categories with widths mapped to observed quantities.",
-            "alluvial": "Show category transitions across stages while preserving group continuity.",
-            "parallel-sets": "Show multi-dimensional categorical flow or overlap across ordered categorical dimensions.",
-            "clustered-matrix": "Show high-dimensional matrix structure with clustering or annotation tracks when supported.",
-            "upset": "Show multi-set intersections without collapsing overlap structure into stacked bars.",
-            "hierarchy": "Show nested taxonomy or containment structure with area, radial, or tree layout.",
-            "multivariate": "Show multi-metric profiles across entities without reducing them to a single grouped bar chart.",
-            "spatial-genomic-track": "Show genomic, spatial, or interval structure with position-aware tracks and links.",
-            "temporal-flow": "Show time/stage-dependent flow or dependency structure beyond a simple trend line.",
-            "composite": "Integrate multiple linked views into one coherent report figure where each panel shares a common claim.",
-        }
-        return goals.get(str(complex_visual_type or "").strip().lower(), goals["composite"])
 
-    @classmethod
-    def _plot_family_for_complex_visual_type(cls, complex_visual_type: Optional[str]) -> Optional[str]:
-        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
-        if normalized_type == "chord":
-            return "circos"
-        if normalized_type in {"circos", "network", "pathway-network"}:
-            return normalized_type
-        if normalized_type:
-            return "composite"
-        return None
 
-    @classmethod
-    def _complex_visual_contract_block(
-        cls,
-        *,
-        complex_visual_type: Optional[str],
-        complex_visual_required: Optional[bool],
-        complex_visual_rationale: str = "",
-    ) -> str:
-        normalized_type = cls._normalize_complex_visual_type(complex_visual_type)
-        if not normalized_type and not complex_visual_required:
-            return ""
-        normalized_type = normalized_type or "composite"
-        required_text = "yes" if complex_visual_required is not False else "recommended when supported"
-        rationale = str(complex_visual_rationale or "").strip() or cls._complex_visual_goal(normalized_type)
-        return "\n".join(
-            [
-                "## Complex Visualization Contract",
-                f"- Complex visual required: {required_text}",
-                f"- Complex visual type: {normalized_type}",
-                f"- Data-grounded rationale: {rationale}",
-                "- The requirement is structural: it must use relation, matrix-link, flow, hierarchy, genomic/spatial, set-overlap, clustered-matrix, or multivariate structure.",
-                "- Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not count as complex visualizations by themselves.",
-                "- Do not invent links, sectors, hierarchy, genomic positions, set memberships, or flow transitions. If the upstream data do not support the requested structure, state that limitation and choose the closest honest complex alternative.",
-            ]
-        )
 
     @staticmethod
     def _normalize_local_path_text(value: str) -> str:
@@ -215,7 +98,8 @@ class TaskExecutorCoreMixin:
             return ""
         try:
             return Path(text).expanduser().resolve().as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_normalize_local_path_text: suppressed error: %s", exc)
             return text.replace("\\", "/")
 
     def _default_workspace_directory(self) -> str:
@@ -225,19 +109,17 @@ class TaskExecutorCoreMixin:
             common = os.path.commonpath([data_path, output_path])
             if common:
                 return self._normalize_local_path_text(common)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_default_workspace_directory: suppressed error: %s", exc)
         try:
             return self._normalize_local_path_text(str(Path(self.output_dir).resolve().parent))
-        except Exception:
+        except Exception as exc:
+            logger.debug("_default_workspace_directory: suppressed error: %s", exc)
             return self._normalize_local_path_text(str(self.output_dir))
 
-    @staticmethod
-    def _clamp_timeout_seconds(value: int, *, lower: int, upper: int) -> int:
-        return max(lower, min(upper, int(value)))
 
     def _build_timeout_ladder(self, *, default_timeout: int, max_timeout: int) -> List[int]:
-        raw = str(os.getenv("CODE_EXEC_TIMEOUT_LADDER", "120,240,360,600") or "").strip()
+        raw = env_flags.code_exec_timeout_ladder()
         ladder: List[int] = []
         for token in raw.split(","):
             parsed = self._parse_positive_int(token)
@@ -253,12 +135,6 @@ class TaskExecutorCoreMixin:
             ladder.append(max_timeout)
         return sorted(set(ladder))
 
-    @staticmethod
-    def _next_timeout_from_ladder(current: int, ladder: List[int]) -> Optional[int]:
-        for value in sorted(set(int(x) for x in ladder if int(x) > 0)):
-            if value > current:
-                return value
-        return None
 
     def _llm_estimate_runtime_seconds(
         self,
@@ -315,17 +191,13 @@ Context:
         task_description: str,
         is_visualization: bool,
     ) -> Dict[str, Any]:
-        default_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_DEFAULT_SEC") or 120
-        max_timeout = self._parse_positive_int_env("CODE_EXEC_TIMEOUT_MAX_SEC") or 172800
+        default_timeout = env_flags.code_exec_timeout_default_sec()
+        max_timeout = env_flags.code_exec_timeout_max_sec() or 172800
         if max_timeout < default_timeout:
             max_timeout = default_timeout
-        background_threshold = (
-            self._parse_positive_int_env("CODE_EXEC_BACKGROUND_THRESHOLD_SEC") or 900
-        )
-        allow_background = self._read_bool_env("CODE_EXEC_ALLOW_BACKGROUND", default=True)
-        confirm_mode = str(
-            os.getenv("CODE_EXEC_TIMEOUT_CONFIRM_MODE", "llm_plus_system") or "llm_plus_system"
-        ).strip().lower()
+        background_threshold = env_flags.code_exec_background_threshold_sec()
+        allow_background = env_flags.code_exec_allow_background()
+        confirm_mode = env_flags.code_exec_timeout_confirm_mode()
 
         suggestion: Dict[str, Any] = {
             "estimated_runtime_sec": default_timeout,
@@ -513,7 +385,7 @@ Context:
         return entries
 
     def _bootstrap_readme_glossary_card(self) -> None:
-        enabled = self._read_bool_env("README_GLOSSARY_CARD_ENABLED", default=True)
+        enabled = env_flags.readme_glossary_card_enabled()
         if not enabled:
             logger.info("README glossary card bootstrap is disabled.")
             return
@@ -527,7 +399,7 @@ Context:
             logger.warning("Failed to read README for glossary bootstrap: %s", e)
             return
 
-        max_entries = self._parse_positive_int_env("README_GLOSSARY_MAX_ENTRIES") or 120
+        max_entries = env_flags.readme_glossary_max_entries()
         entries = self._extract_readme_glossary_entries(
             readme_text,
             max_entries=max_entries,
@@ -593,7 +465,7 @@ Context:
             logger.warning("Failed to create README glossary card: %s", e)
 
     def _bootstrap_local_index_cards(self) -> None:
-        enabled = self._read_bool_env("INFO_GATHER_BOOTSTRAP_LOCAL_CARDS", default=True)
+        enabled = env_flags.info_gather_bootstrap_local_cards()
         if not enabled:
             logger.info("Local index card bootstrap is disabled by INFO_GATHER_BOOTSTRAP_LOCAL_CARDS.")
             return
@@ -602,10 +474,10 @@ Context:
             logger.info("Local index card bootstrap skipped: no input files discovered.")
             return
 
-        max_files = self._parse_positive_int_env("INFO_GATHER_LOCAL_CARD_MAX_FILES") or 1200
-        bundle_size = self._parse_positive_int_env("INFO_GATHER_BUNDLE_MAX_FILES") or 60
-        max_bundles = self._parse_positive_int_env("INFO_GATHER_BUNDLE_MAX_COUNT") or 80
-        top_dirs = self._parse_positive_int_env("INFO_GATHER_MANIFEST_TOP_DIRS") or 30
+        max_files = env_flags.info_gather_local_card_max_files()
+        bundle_size = env_flags.info_gather_bundle_max_files()
+        max_bundles = env_flags.info_gather_bundle_max_count()
+        top_dirs = env_flags.info_gather_manifest_top_dirs()
         file_tag = f"data_fp:{self._data_fingerprint[:12]}"
 
         records: List[Dict[str, Any]] = []
@@ -831,10 +703,10 @@ Context:
         )
 
     def _build_shared_info_context(self, *, query_text: str = "") -> str:
-        if not self._read_bool_env("INFO_GATHER_REUSE_EVIDENCE", default=True):
+        if not env_flags.info_gather_reuse_evidence():
             return ""
-        max_cards = self._parse_positive_int_env("INFO_GATHER_SHARED_CARD_LIMIT") or 10
-        max_chars = self._parse_positive_int_env("INFO_GATHER_SHARED_MAX_CHARS") or 12000
+        max_cards = env_flags.info_gather_shared_card_limit()
+        max_chars = env_flags.info_gather_shared_max_chars()
         tags = ["card:info_gathering", f"data_fp:{self._data_fingerprint[:12]}"]
         try:
             cards = self.evidence_store.list_notes(tags=tags)
@@ -1060,245 +932,11 @@ Context:
                     )
         return "\n".join(lines).strip()
 
-    @staticmethod
-    def _parse_error_category_token(
-        token: str,
-    ) -> Optional[ExecutionErrorCategory]:
-        text = str(token or "").strip().lower()
-        if not text:
-            return None
-        try:
-            return ExecutionErrorCategory(text)
-        except ValueError:
-            text = text.replace("-", "_").upper()
-            try:
-                return ExecutionErrorCategory[text]
-            except Exception:
-                return None
 
-    def _parse_category_set_env(
-        self, env_name: str
-    ) -> Optional[set[ExecutionErrorCategory]]:
-        raw = os.getenv(env_name)
-        if raw is None:
-            return None
-        categories: set[ExecutionErrorCategory] = set()
-        for token in str(raw).split(","):
-            category = self._parse_error_category_token(token)
-            if category is not None:
-                categories.add(category)
-                continue
-            stripped = str(token).strip()
-            if stripped:
-                logger.warning(
-                    f"Unknown retry category {stripped!r} in {env_name}; ignoring."
-                )
-        return categories
 
-    def _parse_category_limits_env(
-        self, env_name: str
-    ) -> Dict[ExecutionErrorCategory, int]:
-        raw = os.getenv(env_name)
-        if raw is None:
-            return {}
 
-        parsed: Dict[ExecutionErrorCategory, int] = {}
-        entries = [entry.strip() for entry in str(raw).split(",") if entry.strip()]
-        for entry in entries:
-            if "=" not in entry:
-                logger.warning(
-                    f"Invalid retry limit entry {entry!r} in {env_name}; expected category=value."
-                )
-                continue
-            key, value = entry.split("=", 1)
-            category = self._parse_error_category_token(key)
-            limit = self._parse_positive_int(value)
-            if category is None:
-                logger.warning(
-                    f"Unknown retry category {key!r} in {env_name}; ignoring."
-                )
-                continue
-            if limit is None:
-                logger.warning(
-                    f"Invalid retry limit value {value!r} for {key!r} in {env_name}; ignoring."
-                )
-                continue
-            parsed[category] = limit
-        return parsed
 
-    def _build_execution_policy(self, max_fix_attempts: int) -> TaskExecutionPolicy:
-        """
-        Build retry policy with env overrides.
 
-        Supported env vars:
-        - TASK_RETRY_MAX_ATTEMPTS
-        - TASK_RETRY_MAX_FIX_ATTEMPTS
-        - TASK_RETRY_CATEGORY_LIMITS (e.g. "syntax_error=3,data_path_error=2")
-        - TASK_RETRY_NON_RETRYABLE (comma-separated categories)
-        - TASK_RETRY_FORCE_RETHINK (comma-separated categories)
-        """
-        policy = TaskExecutionPolicy()
-
-        # Backward-compatible default: call-site parameter controls fallback max attempts.
-        # Keep policy defaults as lower bound so we do not accidentally regress retry depth.
-        fallback_attempts = self._parse_positive_int(str(max_fix_attempts)) or policy.max_attempts
-        policy.max_attempts = max(policy.max_attempts, fallback_attempts)
-        policy.max_fix_attempts = min(policy.max_fix_attempts, policy.max_attempts)
-
-        env_max_attempts = self._parse_positive_int_env("TASK_RETRY_MAX_ATTEMPTS")
-        if env_max_attempts is not None:
-            policy.max_attempts = env_max_attempts
-
-        env_max_fix_attempts = self._parse_positive_int_env("TASK_RETRY_MAX_FIX_ATTEMPTS")
-        if env_max_fix_attempts is not None:
-            policy.max_fix_attempts = min(env_max_fix_attempts, policy.max_attempts)
-        else:
-            policy.max_fix_attempts = min(policy.max_fix_attempts, policy.max_attempts)
-
-        for category, limit in list(policy.category_attempt_limits.items()):
-            policy.category_attempt_limits[category] = max(1, min(limit, policy.max_attempts))
-
-        category_limits = self._parse_category_limits_env("TASK_RETRY_CATEGORY_LIMITS")
-        for category, limit in category_limits.items():
-            policy.category_attempt_limits[category] = max(1, min(limit, policy.max_attempts))
-
-        non_retryable = self._parse_category_set_env("TASK_RETRY_NON_RETRYABLE")
-        if non_retryable is not None:
-            policy.non_retryable_categories = non_retryable
-
-        force_rethink = self._parse_category_set_env("TASK_RETRY_FORCE_RETHINK")
-        if force_rethink is not None:
-            policy.force_rethink_categories = force_rethink
-
-        # A category cannot be both non-retryable and force-rethink.
-        policy.force_rethink_categories = (
-            policy.force_rethink_categories - policy.non_retryable_categories
-        )
-        return policy
-
-    def _classify_execution_error_text(
-        self,
-        *,
-        status: str,
-        error_text: str,
-        output_text: str = "",
-    ) -> ExecutionErrorCategory:
-        normalized_status = str(status or "").lower()
-        merged_text = f"{str(error_text or '').lower()}\n{str(output_text or '').lower()}"
-
-        if normalized_status == "timeout" or any(
-            key in merged_text
-            for key in (
-                "timed out",
-                "timeout",
-                "deadline exceeded",
-                "context deadline exceeded",
-            )
-        ):
-            return ExecutionErrorCategory.TIMEOUT
-
-        if any(
-            key in merged_text
-            for key in (
-                "permissionerror",
-                "permission denied",
-                "operation not permitted",
-                "read-only file system",
-                "authenticationerror",
-                "unauthorized",
-                "forbidden",
-                "access denied",
-                "insufficient permissions",
-                "invalid x-api-key",
-                "invalid api key",
-                "incorrect api key",
-                "api key is invalid",
-                "expired api key",
-                "usage_limit_exceeded",
-                "you've hit your usage limit",
-                "quota exceeded",
-                "rate limit exceeded",
-                "insufficient_quota",
-            )
-        ):
-            return ExecutionErrorCategory.PERMISSION
-
-        if any(
-            key in merged_text
-            for key in (
-                "syntaxerror",
-                "indentationerror",
-                "taberror",
-                "invalid syntax",
-            )
-        ):
-            return ExecutionErrorCategory.SYNTAX
-
-        if any(
-            key in merged_text
-            for key in (
-                "modulenotfounderror",
-                "no module named",
-                "importerror",
-                "cannot import name",
-            )
-        ):
-            return ExecutionErrorCategory.MISSING_DEPENDENCY
-
-        if any(
-            key in merged_text
-            for key in (
-                "filenotfounderror",
-                "no such file or directory",
-                "path does not exist",
-                "notadirectoryerror",
-                "isadirectoryerror",
-            )
-        ):
-            return ExecutionErrorCategory.DATA_PATH
-
-        shape_patterns = [
-            r"\bkeyerror\b",
-            r"\bindexerror\b",
-            r"length mismatch",
-            r"shape",
-            r"columns? not found",
-            r"could not convert",
-            r"broadcast",
-        ]
-        if any(re.search(pattern, merged_text) for pattern in shape_patterns):
-            return ExecutionErrorCategory.DATA_SHAPE
-
-        if normalized_status in {"failed", "error"}:
-            return ExecutionErrorCategory.RUNTIME
-        return ExecutionErrorCategory.UNKNOWN
-
-    def _decide_retry_action(
-        self,
-        *,
-        policy: TaskExecutionPolicy,
-        category: ExecutionErrorCategory,
-        attempt: int,
-        has_rethink_handler: bool,
-    ) -> RetryAction:
-        if attempt >= policy.max_attempts:
-            return RetryAction.STOP
-
-        if category in policy.non_retryable_categories:
-            return RetryAction.STOP
-
-        category_limit = policy.category_attempt_limits.get(category, policy.max_attempts)
-        category_limit = max(1, min(category_limit, policy.max_attempts))
-        if attempt >= category_limit:
-            return RetryAction.STOP
-
-        if has_rethink_handler and category in policy.force_rethink_categories:
-            return RetryAction.RETHINK
-
-        if has_rethink_handler and attempt >= policy.max_fix_attempts:
-            return RetryAction.RETHINK
-
-        return RetryAction.FIX
 
     def _is_plotting_task(
         self,
@@ -1307,7 +945,7 @@ Context:
         *,
         is_visualization: bool = False,
     ) -> bool:
-        strict = self._read_bool_env("CODE_REUSE_STRICT_VIS_ONLY", default=True)
+        strict = env_flags.code_reuse_strict_vis_only()
         if strict:
             return bool(is_visualization)
 
@@ -1316,112 +954,9 @@ Context:
             task_description=task_description,
         )
 
-    @staticmethod
-    def _looks_like_plotting_task_text(
-        *,
-        task_title: str,
-        task_description: str,
-    ) -> bool:
-        text = f"{task_title}\n{task_description}".lower()
-        plotting_tokens = [
-            "plot",
-            "chart",
-            "figure",
-            "visualization",
-            "visualisation",
-            "graph",
-            "scatter",
-            "volcano",
-            "heatmap",
-            "histogram",
-            "density",
-            "bar chart",
-            "line chart",
-            "boxplot",
-            "violin",
-            "pca",
-            "principal component",
-            "umap",
-            "tsne",
-            "t-sne",
-            "confusion matrix",
-            "calibration",
-            "scree",
-            "network",
-            "circos",
-            "chord",
-            "circular",
-            "benchmark",
-            "comparison plot",
-        ]
-        return any(token in text for token in plotting_tokens)
 
-    @staticmethod
-    def _extract_metric_names(task_title: str, task_description: str) -> List[str]:
-        text = f"{task_title}\n{task_description}".lower()
-        token_map = {
-            "ari": r"\bari\b|adjusted rand",
-            "nmi": r"\bnmi\b|normalized mutual",
-            "auc": r"\bauc\b|roc[-\s]?auc",
-            "f1": r"\bf1\b|f1[-\s]?score",
-            "accuracy": r"\baccuracy\b",
-            "precision": r"\bprecision\b",
-            "recall": r"\brecall\b",
-            "silhouette": r"\bsilhouette\b",
-            "mse": r"\bmse\b|mean squared error",
-            "rmse": r"\brmse\b|root mean squared error",
-            "mae": r"\bmae\b|mean absolute error",
-            "r2": r"\br2\b|r-squared|r squared",
-            "pearson": r"\bpearson\b",
-            "spearman": r"\bspearman\b",
-            "logloss": r"\blog[-\s]?loss\b",
-        }
-        names: List[str] = []
-        seen: Set[str] = set()
-        for metric_name, pattern in token_map.items():
-            if re.search(pattern, text, flags=re.IGNORECASE):
-                if metric_name not in seen:
-                    seen.add(metric_name)
-                    names.append(metric_name)
 
-        generic_stop = {
-            "score",
-            "scores",
-            "metric",
-            "metrics",
-            "result",
-            "results",
-            "value",
-            "values",
-            "comparison",
-            "baseline",
-        }
-        for match in re.finditer(r"\b([a-z][a-z0-9_]{2,24})\s*(?:score|metric)s?\b", text):
-            token = str(match.group(1) or "").strip().lower()
-            if not token or token in generic_stop:
-                continue
-            if token not in seen:
-                seen.add(token)
-                names.append(token)
 
-        if not names and re.search(r"\b(metric|score|evaluate|evaluation)\b", text):
-            names.append("metric")
-        return names[:6]
-
-    @classmethod
-    def _is_metric_task_generic(cls, task_title: str, task_description: str) -> bool:
-        return len(cls._extract_metric_names(task_title, task_description)) > 0
-
-    @staticmethod
-    def _infer_metric_family(metric_names: List[str]) -> str:
-        names = {str(x or "").strip().lower() for x in (metric_names or [])}
-        if names.intersection({"ari", "nmi", "silhouette"}):
-            return "clustering"
-        if names.intersection({"auc", "f1", "accuracy", "precision", "recall", "logloss"}):
-            return "classification"
-        if names.intersection({"mse", "rmse", "mae", "r2", "pearson", "spearman"}):
-            return "regression"
-        return "other"
 
     def _extract_metric_input_candidates(
         self,
@@ -1457,20 +992,6 @@ Context:
             _append_paths([Path(meta.file_path).as_posix() for meta in (self.metadata_list or [])[:max_paths]])
         return candidates[:max_paths]
 
-    @staticmethod
-    def _build_metric_input_signature(metric_names: List[str], input_paths: List[str]) -> str:
-        seed_obj = {
-            "metric_names": sorted({str(x).strip().lower() for x in (metric_names or []) if str(x).strip()}),
-            "input_paths": sorted(
-                {
-                    str(path).strip().replace("\\", "/").lower()
-                    for path in (input_paths or [])
-                    if str(path).strip()
-                }
-            ),
-        }
-        seed_text = json.dumps(seed_obj, ensure_ascii=False, sort_keys=True)
-        return hashlib.sha1(seed_text.encode("utf-8")).hexdigest()[:16]
 
     def _find_reusable_metric_plan(
         self,
@@ -1525,21 +1046,6 @@ Context:
 
         return _pick(candidates) or _pick(family_fallback) or _pick(metric_fallback)
 
-    @staticmethod
-    def _metric_plan_to_prompt_block(metric_plan: Dict[str, Any]) -> str:
-        if not isinstance(metric_plan, dict) or not metric_plan:
-            return ""
-        try:
-            plan_json = json.dumps(metric_plan, ensure_ascii=False, indent=2)
-        except Exception:
-            plan_json = str(metric_plan)
-        return (
-            "## Metric Plan (Reuse First)\n"
-            "A previous metric pipeline is available. Prefer reusing it for consistency.\n"
-            "If you intentionally change any preprocessing/reduction/clustering/score parameters, "
-            "you MUST explain the change in code comments and ensure outputs remain reproducible.\n\n"
-            f"{plan_json}"
-        )
 
     def _draft_metric_plan(
         self,
@@ -1859,7 +1365,8 @@ Rules:
                     if path.exists() and path.is_file():
                         matched_path = path.resolve()
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("_resolve_existing_output_paths: suppressed error: %s", exc)
                     continue
             if matched_path is None:
                 continue
@@ -2048,24 +1555,6 @@ Rules:
                 collided.append(path)
         return collided
 
-    @staticmethod
-    def _code_contains_metric_recompute_signal(code: str) -> bool:
-        text = str(code or "").lower()
-        if not text.strip():
-            return False
-        patterns = [
-            r"\badjusted_rand_score\b",
-            r"\bnormalized_mutual_info_score\b",
-            r"\bsilhouette_score\b",
-            r"\bkmeans\b",
-            r"\bdbscan\b",
-            r"\bagglomerativeclustering\b",
-            r"\bspectralclustering\b",
-            r"\bmini_batch_kmeans\b",
-            r"\bpca\s*\(",
-            r"\bfit_predict\s*\(",
-        ]
-        return any(re.search(pattern, text) for pattern in patterns)
 
     def _validate_structured_reuse_plan_on_success(
         self,
@@ -2109,133 +1598,9 @@ Rules:
         # bootstrap mode: do not enforce hard failure to avoid false positives.
         return None
 
-    @staticmethod
-    def _infer_plot_family(
-        task_title: str,
-        task_description: str,
-        subtask_results: str = "",
-    ) -> str:
-        text = f"{task_title}\n{task_description}\n{subtask_results}".lower()
-        complex_family = TaskExecutorCoreMixin._plot_family_for_complex_visual_type(
-            TaskExecutorCoreMixin._infer_complex_visual_type(text)
-        )
-        if complex_family:
-            return complex_family
-        if "volcano" in text:
-            return "volcano"
-        if any(token in text for token in ["pca", "principal component", "umap", "tsne", "t-sne", "embedding", "projection"]):
-            return "embedding"
-        if any(token in text for token in ["confusion matrix", "confusion"]):
-            return "confusion-matrix"
-        if any(token in text for token in ["calibration", "reliability", "confidence vs", "confidence-versus"]):
-            return "calibration"
-        if any(token in text for token in ["effect size", "effect-size", "odds ratio", "beta coefficient", "fold change"]):
-            return "effect-size"
-        if any(token in text for token in ["circos", "chord diagram", "circular genome", "circular genomic", "synteny", "ribbon plot"]):
-            return "circos"
-        if any(token in text for token in ["network", "graph topology", "pathway network", "interaction"]):
-            return "pathway-network" if any(token in text for token in ["pathway", "gene", "protein"]) else "network"
-        if any(token in text for token in ["composition", "proportion", "fraction", "percentage breakdown"]):
-            return "composition"
-        if any(token in text for token in ["missingness", "missing data", "missing value", "retained", "dropped"]):
-            return "missingness"
-        if any(token in text for token in ["coverage", "depth", "hit coverage", "sample coverage"]):
-            return "coverage"
-        if any(token in text for token in ["quality control", "quality-control", "qc", "diagnostic"]):
-            return "quality-control"
-        if any(token in text for token in ["heatmap", "matrix", "confusion matrix", "correlation matrix"]):
-            return "heatmap"
-        if any(token in text for token in ["trajectory", "trend", "time series", "epoch", "iteration", "over time"]):
-            return "line"
-        if any(token in text for token in ["scatter", "correlation", "relationship", "umap", "tsne", "pca", "volcano"]):
-            return "scatter"
-        if any(token in text for token in ["distribution", "histogram", "density", "violin", "boxplot", "box plot"]):
-            return "distribution"
-        if any(token in text for token in ["pathway", "gene set", "enrichment", "rank", "top features", "top genes"]):
-            return "ranked-comparison"
-        if any(token in text for token in ["compare", "comparison", "benchmark", "ablation", "method", "methods"]):
-            return "comparison"
-        return "comparison"
 
-    @staticmethod
-    def _infer_plot_goal(
-        *,
-        plot_family: str,
-        task_title: str,
-        task_description: str,
-    ) -> str:
-        text = f"{task_title}\n{task_description}".lower()
-        if plot_family == "volcano":
-            return "Separate statistically strong differential signals from background points with explicit effect-size and significance thresholds."
-        if plot_family == "embedding":
-            return "Show sample or entity separation in a low-dimensional projection while preserving group labels and outliers."
-        if plot_family == "confusion-matrix":
-            return "Expose error structure across classes or contexts rather than reporting only aggregate accuracy."
-        if plot_family == "calibration":
-            return "Show whether confidence or probability estimates align with observed correctness."
-        if plot_family == "effect-size":
-            return "Highlight effect magnitude, direction, and uncertainty for the strongest signals."
-        if plot_family == "pathway-network":
-            return "Connect ranked biological entities or pathways into an interpretable mechanism-oriented view."
-        if plot_family == "composite":
-            return "Create an integrated complex scientific figure that links matrix, relationship, flow, hierarchy, genomic, or multivariate structure to one report claim."
-        if plot_family == "composition":
-            return "Show relative composition across groups without hiding small but meaningful categories."
-        if plot_family == "missingness":
-            return "Make missing data, filtering, and retained sample structure explicit for quality assessment."
-        if plot_family == "coverage":
-            return "Show how evidence or hit coverage is distributed across the analyzed entities."
-        if plot_family == "quality-control":
-            return "Surface data-quality diagnostics that affect trust in the downstream results."
-        if plot_family == "network":
-            return "Show relationships among entities while keeping node and edge semantics readable."
-        if plot_family == "circos":
-            return "Show circular genomic/entity relationships with ordered sectors, readable tracks, and sparse explicit links."
-        if plot_family == "heatmap":
-            return "Expose a matrix-like signal pattern while preserving exact local differences."
-        if plot_family == "line":
-            return "Show a trend over an ordered axis and make cross-series changes easy to compare."
-        if plot_family == "scatter":
-            return "Reveal relationships, gradients, or cluster separation without hiding point density."
-        if plot_family == "distribution":
-            return "Communicate spread, skew, and outliers rather than only central tendency."
-        if plot_family == "ranked-comparison":
-            if any(token in text for token in ["pathway", "gene set", "enrichment"]):
-                return "Highlight the ordering and effect size of top bioinformatics hits with readable labels and an explicit ranking metric."
-            return "Compare ranked entities clearly and emphasize the top signal without clutter."
-        return "Compare methods or groups cleanly and make the main ranking or contrast immediately obvious."
 
-    @staticmethod
-    def _infer_visualization_role(
-        *,
-        task_title: str,
-        task_description: str,
-        plot_family: str = "",
-    ) -> str:
-        text = f"{task_title}\n{task_description}\n{plot_family}".lower()
-        if any(token in text for token in ["missingness", "quality", "qc", "filter", "retained", "dropped", "diagnostic"]):
-            return "quality-control"
-        if any(token in text for token in ["rank", "top ", "feature importance", "pathway", "enrichment", "gene set"]):
-            return "ranking"
-        if any(token in text for token in ["confidence", "calibration", "error", "uncertainty", "confusion"]):
-            return "uncertainty"
-        if any(token in text for token in ["network", "mechanism", "pathway network", "interaction"]):
-            return "mechanism"
-        if any(token in text for token in ["circos", "chord", "circular genome", "synteny", "ribbon"]):
-            return "mechanism"
-        if any(token in text for token in ["overview", "distribution", "composition", "sample", "cohort", "pca", "embedding"]):
-            return "data-overview"
-        if any(token in text for token in ["result", "differential", "association", "performance", "benchmark", "effect"]):
-            return "core-result"
-        return "supporting-evidence"
 
-    @staticmethod
-    def _normalize_figure_budget(value: Any, *, default: int = 2) -> int:
-        try:
-            parsed = int(value) if value is not None and str(value).strip() else default
-        except (TypeError, ValueError):
-            parsed = default
-        return max(1, min(3, parsed))
 
     def _infer_figure_budget(
         self,
@@ -2359,7 +1724,7 @@ Rules:
         plot_family: str,
         is_visualization: bool = False,
     ) -> Dict[str, Any]:
-        if not self._read_bool_env("FIGURE_REFERENCE_PROMPT_ENABLED", default=True):
+        if not env_flags.figure_reference_prompt_enabled():
             return {}
         if not self._is_plotting_task(
             task_title,
@@ -2397,21 +1762,6 @@ Rules:
         context["reference_visual_patterns"] = list(context.get("reference_visual_patterns") or [])[:6]
         return context
 
-    @staticmethod
-    def _build_figure_critic_retry_guidance(figure_critic_summary: Dict[str, Any]) -> str:
-        issues = [str(item).strip() for item in list(figure_critic_summary.get("critic_issues") or []) if str(item).strip()]
-        revised_plot_spec = str(figure_critic_summary.get("revised_plot_spec") or "").strip()
-        if not issues and not revised_plot_spec:
-            return ""
-        lines = ["## Figure Critique Guidance"]
-        if issues:
-            lines.append("- Critique issues:")
-            lines.extend(f"  - {issue}" for issue in issues[:8])
-        if revised_plot_spec:
-            lines.append("- Revised plot spec:")
-            lines.append(revised_plot_spec)
-        lines.append("- Regenerate the figure artifacts accordingly while keeping the final response JSON-only.")
-        return "\n".join(lines)
 
     def _resolve_visual_repair_path(self, path_text: str) -> Optional[Path]:
         normalized = self._normalize_path_text(str(path_text or ""))
@@ -2422,8 +1772,8 @@ Rules:
             candidate = Path(self.output_dir) / normalized
         try:
             candidate = candidate.resolve()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_resolve_visual_repair_path: suppressed error: %s", exc)
         if candidate.is_file():
             return candidate
         return None
@@ -2432,7 +1782,8 @@ Rules:
         output_root = Path(self.output_dir).resolve()
         try:
             return path.resolve().relative_to(output_root).as_posix()
-        except Exception:
+        except Exception as exc:
+            logger.debug("_visual_repair_relative_path: suppressed error: %s", exc)
             return self._normalize_path_text(fallback) or path.as_posix()
 
     def _collect_visual_repair_code_context(
@@ -2554,9 +1905,6 @@ Rules:
             )
         return selected
 
-    @staticmethod
-    def _visual_repair_is_raster_image(path_text: str) -> bool:
-        return str(path_text or "").strip().lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
 
     def _visual_repair_paths_match(self, left: str, right: str) -> bool:
         left_norm = self._normalize_path_text(str(left or "")).strip()
@@ -2571,7 +1919,8 @@ Rules:
             return True
         try:
             return Path(left_lower).name == Path(right_lower).name
-        except Exception:
+        except Exception as exc:
+            logger.debug("_visual_repair_paths_match: suppressed error: %s", exc)
             return False
 
     def _visual_repair_issue_path(self, issue_text: str) -> str:
@@ -2769,9 +2118,8 @@ Rules:
             },
             "repair_event": event,
             "pixel_upload": {
-                "enabled": str(os.getenv("FIGURE_VISUAL_REPAIR_PIXEL_UPLOAD_ENABLED", "1")).strip().lower()
-                in {"1", "true", "yes", "on", "y"},
-                "model": str(os.getenv("FIGURE_VISUAL_REPAIR_MODEL", "qwen3.5-plus") or "qwen3.5-plus").strip(),
+                "enabled": env_flags.figure_visual_repair_pixel_upload_enabled(),
+                "model": env_flags.figure_visual_repair_model(),
                 "instructions": [],
             },
         }
@@ -2842,13 +2190,14 @@ Repair context:
         pixel_meta = dict(bundle_payload.get("pixel_upload") or {})
         if not bool(pixel_meta.get("enabled")):
             return {"status": "disabled", "instructions": []}
-        max_images = max(1, min(10, self._parse_positive_int_env("FIGURE_VISUAL_REPAIR_MAX_IMAGES") or 3))
+        max_images = env_flags.figure_visual_repair_max_images()
         model = str(pixel_meta.get("model") or "qwen3.5-plus").strip()
         try:
             from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
 
             analyzer = ImageAnalyzer.from_qwen_config(model=model)
         except Exception as exc:
+            logger.debug("_build_multimodal_visual_repair_instructions: suppressed error: %s", exc)
             return {
                 "status": "unavailable",
                 "reason": str(exc),
@@ -3119,7 +2468,7 @@ Repair context:
             "- For figure packs, keep 1-3 genuinely distinct figures; do not save duplicated PNG/SVG/PDF variants unless they are required as alternate formats.",
         ]
 
-        if self._read_bool_env("FIGURE_DESIGN_PRINCIPLES_ENABLED", default=True):
+        if env_flags.figure_design_principles_enabled():
             lines.extend(
                 [
                     "",
@@ -3170,92 +2519,497 @@ Repair context:
                     lines.append(f"  - {path}")
         return "\n".join(lines)
 
-    def _categorize_code_execution_error(self, error_text: str) -> ExecutionErrorCategory:
-        return self._classify_execution_error_text(
-            status="failed",
-            error_text=str(error_text or ""),
-            output_text="",
-        )
 
-    def _build_code_execution_retry_policy(self, max_attempts: int) -> TaskExecutionPolicy:
-        policy = self._build_execution_policy(max_fix_attempts=max_attempts)
-        hard_cap = max(1, self._parse_positive_int(str(max_attempts)) or 1)
-        policy.max_attempts = max(1, min(policy.max_attempts, hard_cap))
-        policy.max_fix_attempts = min(policy.max_fix_attempts, policy.max_attempts)
-        for category, limit in list(policy.category_attempt_limits.items()):
-            policy.category_attempt_limits[category] = max(1, min(limit, policy.max_attempts))
-        return policy
 
-    def _resolve_code_execution_retry_action(
+
+
+    def _code_exec_timeout_sec(self) -> int:
+        return env_flags.crewai_code_timeout_sec()
+
+    def _code_exec_max_attempts(self) -> int:
+        return env_flags.crewai_code_max_attempts()
+
+
+
+
+
+
+    def _resolve_analysis_contract(
         self,
         *,
-        policy: TaskExecutionPolicy,
-        category: ExecutionErrorCategory,
-        attempt: int,
-    ) -> RetryAction:
-        action = self._decide_retry_action(
-            policy=policy,
-            category=category,
-            attempt=attempt,
-            has_rethink_handler=True,
+        task_title: str,
+        task_description: str,
+        is_visualization: bool,
+        execution_profile: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        profile = execution_profile if isinstance(execution_profile, dict) else {}
+        raw_mode = str(profile.get("analysis_mode") or "").strip().lower()
+        analysis_mode = (
+            "visualization"
+            if raw_mode == "visualization" or is_visualization
+            else "general"
         )
-        if action == RetryAction.FIX:
-            return RetryAction.RETHINK
-        return action
-
-    def _build_code_execution_retry_guidance(
-        self,
-        *,
-        category: ExecutionErrorCategory,
-        error_text: str,
-        timeout_sec: int,
-    ) -> str:
-        lines = [
-            "## Retry Guidance",
-            f"- Previous error category: {category.value}",
-            f"- Current per-attempt timeout budget: {int(timeout_sec)} seconds.",
-        ]
-
-        if category == ExecutionErrorCategory.DATA_PATH:
-            lines.extend(
-                [
-                    "- Validate all input paths before heavy computation.",
-                    "- Use only files that actually exist under the provided data directory.",
-                    "- If required files are missing, return failed with explicit missing path.",
-                ]
+        task_text = f"{task_title}\n{task_description}".lower()
+        if self._looks_like_visual_quality_audit_task_text(task_text):
+            analysis_mode = "general"
+        plot_family = str(profile.get("plot_family") or "").strip().lower()
+        if analysis_mode == "visualization" and not plot_family:
+            plot_family = self._infer_plot_family(
+                task_title=task_title,
+                task_description=task_description,
             )
-        elif category == ExecutionErrorCategory.DATA_SHAPE:
-            lines.extend(
-                [
-                    "- Inspect schema/columns before metric computation.",
-                    "- Add shape/column guards to avoid KeyError/length mismatch.",
-                ]
-            )
-        elif category == ExecutionErrorCategory.TIMEOUT:
-            lines.extend(
-                [
-                    "- Reduce unnecessary scans and expensive loops.",
-                    "- Persist intermediate outputs under results/ so reruns avoid duplicate work.",
-                ]
-            )
-        elif category == ExecutionErrorCategory.PERMISSION:
-            lines.extend(
-                [
-                    "- Do not write outside output/results directories.",
-                    "- Do not call unavailable remote dependencies when local alternatives exist.",
-                ]
-            )
-        elif category == ExecutionErrorCategory.MISSING_DEPENDENCY:
-            lines.extend(
-                [
-                    "- Prefer built-in libraries and already-available dependencies.",
-                    "- Avoid optional packages unless they are guaranteed in this environment.",
-                ]
-            )
+        if analysis_mode == "visualization":
+            if "volcano" in task_text:
+                plot_family = "volcano"
+            elif any(token in task_text for token in ["pca", "principal component", "umap", "tsne"]):
+                plot_family = "embedding"
+            elif "bland-altman" in task_text:
+                plot_family = "comparison"
+        complex_visual_type = self._normalize_complex_visual_type(profile.get("complex_visual_type"))
+        if analysis_mode == "visualization" and not complex_visual_type:
+            complex_visual_type = self._infer_complex_visual_type(task_title, task_description)
+        raw_complex_required = profile.get("complex_visual_required")
+        if isinstance(raw_complex_required, str):
+            complex_visual_required = raw_complex_required.strip().lower() in {"1", "true", "yes", "on"}
+        elif raw_complex_required is None:
+            complex_visual_required = bool(complex_visual_type)
         else:
-            lines.append("- Re-plan the approach and keep the workflow deterministic.")
+            complex_visual_required = bool(raw_complex_required)
+        complex_visual_rationale = str(profile.get("complex_visual_rationale") or "").strip()
+        if analysis_mode == "visualization" and complex_visual_type:
+            complex_family = self._plot_family_for_complex_visual_type(complex_visual_type)
+            if complex_family and plot_family not in self._COMPLEX_VISUAL_PLOT_FAMILIES:
+                plot_family = complex_family
+        visual_goal = str(profile.get("visual_goal") or "").strip()
+        if analysis_mode == "visualization" and not visual_goal:
+            visual_goal = self._infer_plot_goal(
+                plot_family=plot_family or "comparison",
+                task_title=task_title,
+                task_description=task_description,
+            )
+        if analysis_mode == "visualization" and complex_visual_type:
+            visual_goal_lower = visual_goal.lower()
+            if not visual_goal or any(token in visual_goal_lower for token in ("bar chart", "grouped comparison")):
+                visual_goal = self._complex_visual_goal(complex_visual_type)
+        if analysis_mode == "visualization":
+            visual_goal_lower = visual_goal.lower()
+            confidence_first_goal = (
+                "Show how prediction confidence relates to correctness or error patterns using available outputs."
+            )
+            if (
+                "confidence" in task_text
+                and ("correct" in task_text or "error" in task_text)
+                and (
+                    not visual_goal
+                    or (
+                        "confidence" not in visual_goal_lower
+                        and any(
+                            token in visual_goal_lower
+                            for token in [
+                                "length",
+                                "sequence propert",
+                                "genome length",
+                                "phage length",
+                            ]
+                        )
+                    )
+                )
+                ):
+                visual_goal = confidence_first_goal
+        visualization_role = str(profile.get("visualization_role") or "").strip().lower()
+        if analysis_mode == "visualization" and not visualization_role:
+            visualization_role = self._infer_visualization_role(
+                task_title=task_title,
+                task_description=task_description,
+                plot_family=plot_family or "comparison",
+            )
+        figure_budget = None
+        if analysis_mode == "visualization":
+            figure_budget = self._infer_figure_budget(
+                task_title=task_title,
+                task_description=task_description,
+                plot_family=plot_family or "comparison",
+                visualization_role=visualization_role or "supporting-evidence",
+                configured_budget=profile.get("figure_budget"),
+            )
+            if complex_visual_type and profile.get("figure_budget") is None:
+                figure_budget = 3
+        figure_intent = str(profile.get("figure_intent") or "").strip()
+        if analysis_mode == "visualization" and not figure_intent:
+            figure_intent = visual_goal or "Provide report-ready visual evidence for the analysis result."
+        uses_structured = profile.get("uses_upstream_structured_artifacts")
+        if uses_structured is None:
+            uses_structured = True if analysis_mode == "visualization" else None
+        return {
+            "analysis_mode": analysis_mode,
+            "plot_family": plot_family or None,
+            "visual_goal": visual_goal or None,
+            "visualization_role": visualization_role or None,
+            "figure_budget": figure_budget,
+            "figure_intent": figure_intent or None,
+            "complex_visual_type": complex_visual_type or None,
+            "complex_visual_required": complex_visual_required if analysis_mode == "visualization" else None,
+            "complex_visual_rationale": complex_visual_rationale or (
+                self._complex_visual_goal(complex_visual_type) if complex_visual_type else None
+            ),
+            "uses_upstream_structured_artifacts": uses_structured,
+        }
 
-        if error_text:
-            lines.append("- Previous error snippet:")
-            lines.append(self._hard_truncate_text(error_text, max_chars=1400))
-        return "\n".join(lines)
+    def _build_visualization_planner_prompt(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        subtask_results: str,
+        gathered_info: str,
+        plot_family: str,
+        visual_goal: str,
+        visualization_role: str = "",
+        figure_budget: int = 1,
+        figure_intent: str = "",
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
+        reference_context: Dict[str, Any],
+        critique_feedback: str = "",
+    ) -> str:
+        dep_context = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(subtask_results),
+            max_chars=24000,
+        )
+        gathered = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(gathered_info),
+            max_chars=12000,
+        )
+        reference_summary = "\n".join(
+            f"- {item}"
+            for item in list(reference_context.get("reference_summary") or [])[:4]
+        ) or "(none)"
+        feedback_block = (
+            f"\n\n## Critique Feedback To Incorporate\n{critique_feedback}"
+            if critique_feedback
+            else ""
+        )
+        budget = max(1, min(3, int(figure_budget or 1)))
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
+        complex_rationale_json = (complex_visual_rationale or "").replace('"', "'")
+        complex_required_json = (
+            bool(normalized_complex_type)
+            if complex_visual_required is None
+            else bool(complex_visual_required)
+        )
+        return f"""You are the visualization portfolio planner for one scientific analysis node.
+
+## Task
+- Title: {task_title}
+- Description:
+{task_description}
+- Required plot family: {plot_family or "comparison"}
+- Visual goal: {visual_goal or "Produce a publication-ready figure grounded in the computed results."}
+- Visualization role: {visualization_role or "supporting-evidence"}
+- Figure budget: produce 1-{budget} final reportable figure(s)
+- Figure intent: {figure_intent or "Provide visual evidence for downstream report claims."}
+{complex_block}
+
+When the task description offers multiple visualization options, prefer the first option whose required signals are actually present in the upstream context.
+Do not replace a confidence-based plot with a length-based plot unless the confidence-based route is impossible from the available data.
+Treat `results/` as the only canonical reportable artifact directory.
+If the task text mentions `output/`, `output/figures/`, repository-root copies, or mirrored duplicates, normalize the final artifact requirement back to `results/<descriptive_name>.<ext>`.
+Do not require duplicate copies of the same figure under both `results/` and `output/`.
+If the task explicitly asks for a volcano plot, treat it as a significance scatter plot with threshold lines, not as a PCA/UMAP-style embedding view.
+Plan a compact figure pack, not a gallery dump. Each planned figure must support a distinct report claim.
+If the data only support one honest figure, plan one figure and explain that via implementation notes.
+Figure style: {self._scientific_color_style_contract()}
+Every planned figure must include implementation notes and quality checks for readability, layout, label placement, and data-grounded visual encoding.
+
+## Upstream Context
+{dep_context or "(none)"}
+
+## Additional Gathered Information
+{gathered or "(none)"}
+
+## Figure Reference Summary
+{reference_summary}
+{feedback_block}
+
+Return only one JSON object:
+{{
+  "plot_family": "scatter|volcano|embedding|comparison|ranked-comparison|line|heatmap|confusion-matrix|distribution|calibration|effect-size|pathway-network|composition|missingness|coverage|quality-control|network|circos|composite",
+  "visual_goal": "one concise sentence",
+  "visualization_role": "data-overview|core-result|quality-control|ranking|uncertainty|mechanism|supporting-evidence",
+  "figure_budget": {budget},
+  "complex_visual_type": "{normalized_complex_type or ''}",
+  "complex_visual_required": {str(complex_required_json).lower()},
+  "complex_visual_rationale": "{complex_rationale_json}",
+  "figure_plans": [
+    {{
+      "title": "short figure title",
+      "plot_family": "one plot family from the allowed list",
+      "visualization_role": "role for this figure",
+      "visual_goal": "the claim this figure should support",
+      "complex_visual_type": "optional complex visual type if this figure carries the structural complex requirement",
+      "complex_visual_required": false,
+      "complex_visual_rationale": "optional data-grounded rationale",
+      "artifact_name": "results/descriptive_filename.png",
+      "implementation_notes": ["how this figure should be constructed"],
+      "artifact_requirements": ["what files should be saved for this figure"],
+      "quality_checks": ["what the executor and critic must verify for this figure"]
+    }}
+  ],
+  "implementation_notes": ["cross-figure implementation notes"],
+  "artifact_requirements": ["all required output files"],
+  "quality_checks": ["pack-level quality checks"]
+}}
+"""
+
+    def _build_visualization_critic_prompt(
+        self,
+        *,
+        task_title: str,
+        plot_family: str,
+        visual_goal: str,
+        visualization_role: str = "",
+        figure_budget: int = 1,
+        complex_visual_type: Optional[str] = None,
+        complex_visual_required: Optional[bool] = None,
+        complex_visual_rationale: str = "",
+        reference_context: Dict[str, Any],
+        deterministic_feedback: str = "",
+    ) -> str:
+        reference_summary = "\n".join(
+            f"- {item}"
+            for item in list(reference_context.get("reference_summary") or [])[:4]
+        ) or "(none)"
+        deterministic_block = (
+            f"\n\n## Deterministic Validation Signals\n{deterministic_feedback}"
+            if deterministic_feedback
+            else ""
+        )
+        budget = max(1, min(3, int(figure_budget or 1)))
+        normalized_complex_type = self._normalize_complex_visual_type(complex_visual_type)
+        complex_block = self._complex_visual_contract_block(
+            complex_visual_type=normalized_complex_type,
+            complex_visual_required=complex_visual_required,
+            complex_visual_rationale=complex_visual_rationale,
+        )
+        if complex_block:
+            complex_block = f"\n{complex_block}\n"
+        return f"""You are the visualization critic for one scientific analysis node.
+
+The prior tasks already produced:
+- a visualization plan
+- an execution result with artifacts and methods
+
+## Review Objective
+- Task title: {task_title}
+- Expected plot family: {plot_family or "comparison"}
+- Visual goal: {visual_goal or "Produce a publication-ready figure grounded in the computed results."}
+- Visualization role: {visualization_role or "supporting-evidence"}
+- Expected figure budget: 1-{budget} final reportable figure(s)
+{complex_block}
+Treat `results/` as the canonical artifact directory.
+Do not recommend a redraw solely because a figure is missing from `output/` or the repository root if the same figure exists under `results/`.
+Do not require duplicate copies of the same figure in multiple directories.
+If the task explicitly asks for a volcano plot, judge it as a significance scatter plot with threshold lines. Do not require PCA/UMAP/embedding-style semantics for volcano outputs.
+Approve partial packs when at least one high-quality, non-duplicate figure was produced and missing auxiliaries are not essential.
+Recommend redraw when the output has severe label overlap, clipped text, unreadable axes, misleading chart geometry, inconsistent group/method encoding across panels, or a palette that prevents the intended comparison from being read.
+Also recommend redraw for rainbow/jet/neon/highly saturated/decorative palettes unless the task explicitly requires them; expected style is: {self._scientific_color_style_contract()}
+If a complex visualization is required, recommend redraw when the figure is only an ordinary grouped comparison, bar chart, line chart, boxplot, scatterplot, violin plot, lollipop plot, or simple small multiple.
+
+## Figure Reference Summary
+{reference_summary}
+{deterministic_block}
+
+Return only one JSON object:
+{{
+  "summary": "brief verdict",
+  "retry_recommended": true,
+  "critic_issues": ["what is wrong, if anything"],
+  "revised_plot_spec": "specific redraw guidance or empty string",
+  "approved_artifacts": ["artifact path if acceptable"],
+  "warnings": ["optional warnings"]
+}}
+"""
+
+    def _build_code_execution_prompt(
+        self,
+        *,
+        task_title: str,
+        task_description: str,
+        subtask_results: str,
+        gathered_info: str,
+        skill_context: str,
+        is_visualization: bool = False,
+        reuse_plan: Optional[StructuredReusePlan] = None,
+        figure_reference_block: str = "",
+        figure_planner_spec: str = "",
+    ) -> str:
+        workspace_path = self._workspace_path()
+        data_dir_path = Path(self.data_dir).resolve()
+        output_dir_path = self._workspace_output_path()
+        results_dir_path = self._workspace_results_path()
+        scripts_dir_path = self._workspace_scripts_path()
+        workspace_dir = "."
+        data_dir_rel = self._host_to_workspace_relative_path(data_dir_path)
+        output_dir_rel = self._host_to_workspace_relative_path(output_dir_path)
+        results_dir_rel = self._host_to_workspace_relative_path(results_dir_path)
+        scripts_dir_rel = self._host_to_workspace_relative_path(scripts_dir_path)
+        workspace_dir_container = self._container_workspace_root()
+        data_dir_container = data_dir_rel
+        output_dir_container = output_dir_rel
+        results_dir_container = results_dir_rel
+        scripts_dir_container = scripts_dir_rel
+        data_dir_host = data_dir_path.as_posix()
+        output_dir_host = output_dir_path.as_posix()
+        results_dir_host = results_dir_path.as_posix()
+        scripts_dir_host = scripts_dir_path.as_posix()
+        dep_context = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(subtask_results), max_chars=24000
+        )
+        gathered = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(gathered_info), max_chars=12000
+        )
+        skill_block = self._hard_truncate_text(skill_context, max_chars=16000)
+        dataset_summary = self._hard_truncate_text(
+            self._sanitize_workspace_prompt_text(self._format_datasets_summary()), max_chars=12000
+        )
+        discovered_inputs: List[str] = []
+        discovered_absolute_inputs: List[str] = []
+        metadata_items = list(getattr(self, "metadata_list", []) or [])
+        for metadata in metadata_items[:24]:
+            file_path = getattr(metadata, "file_path", None)
+            if not file_path:
+                continue
+            absolute_path = self._normalize_local_path_text(str(file_path))
+            if absolute_path:
+                discovered_absolute_inputs.append(f"- {absolute_path}")
+            try:
+                normalized_path = self._host_to_workspace_relative_path(Path(file_path).resolve())
+            except Exception:
+                normalized_path = self._normalize_local_path_text(str(file_path))
+            if normalized_path:
+                discovered_inputs.append(f"- {normalized_path}")
+        discovered_inputs_block = "\n".join(discovered_inputs) if discovered_inputs else "(none)"
+        discovered_absolute_inputs_block = (
+            "\n".join(discovered_absolute_inputs) if discovered_absolute_inputs else "(none)"
+        )
+        reuse_strategy = reuse_plan if isinstance(reuse_plan, StructuredReusePlan) else StructuredReusePlan()
+        plot_design_block = self._build_plot_design_brief(
+            task_title=task_title,
+            task_description=task_description,
+            subtask_results=subtask_results,
+            reuse_plan=reuse_strategy,
+            is_visualization=is_visualization,
+        )
+        plotting_block = self._build_plotting_guardrail_block(
+            task_title=task_title,
+            task_description=task_description,
+            subtask_results=subtask_results,
+            reuse_plan=reuse_strategy,
+            is_visualization=is_visualization,
+        )
+        plot_blocks = [
+            block
+            for block in [
+                plot_design_block,
+                figure_reference_block,
+                figure_planner_spec,
+                plotting_block,
+            ]
+            if block
+        ]
+        plot_context_block = "\n\n".join(plot_blocks)
+        plot_context_prompt = f"{plot_context_block}\n\n" if plot_context_block else ""
+
+        return f"""You are an autonomous CrewAI coding agent using a Python CodeInterpreter runtime.
+
+You must execute the task end-to-end by reading local files and writing Python-generated artifacts.
+You MUST invoke the `Code Interpreter` tool for real computation, parsing, plotting, and file-producing steps.
+Do not answer from reasoning alone when execution is required.
+
+## Workspace
+- Current working directory inside code runtime: {workspace_dir_container}
+- Workspace-relative root for file I/O: {workspace_dir}
+- Data directory (relative): {data_dir_container}
+- Output directory (relative): {output_dir_container}
+- Results directory (relative, write artifacts here): {results_dir_container}
+- Scripts directory (relative, save reusable Python scripts here): {scripts_dir_container}
+- Host absolute data directory (reference only): {data_dir_host}
+- Host absolute output directory (reference only): {output_dir_host}
+- Host absolute results directory (reference only): {results_dir_host}
+- Host absolute scripts directory (reference only): {scripts_dir_host}
+
+Host absolute Windows paths are references only. Use workspace-relative paths for actual runtime file I/O.
+
+## Discovered Input Files (Workspace-Relative Paths)
+{discovered_inputs_block}
+
+## Discovered Input Files (Absolute Paths)
+{discovered_absolute_inputs_block}
+
+## Dataset Summary
+{dataset_summary or "(none)"}
+
+## Hard Requirements
+1. Actually execute the analysis. Do NOT return pseudo/demo/mock/fallback values.
+2. Keep preprocessing, metric definitions, and method parameters consistent with upstream context when applicable.
+3. When executing code, prefer workspace-relative paths such as `{data_dir_container}` or `{results_dir_container}`.
+4. Write generated artifacts under `{results_dir_container}` (or its subdirectories). These files sync back to the host output directory.
+5. Save reusable Python scripts under `{scripts_dir_container}`. These files sync back to the host scripts directory.
+6. Do NOT assume arbitrary paths. Use verified workspace-relative paths under `{data_dir_container}` or confirm existence first.
+7. Do NOT assume a relative `data/` path.
+8. Avoid host absolute paths. Use relative paths from the workspace root.
+9. Do NOT report an artifact path unless the file exists on disk when execution finishes.
+10. If required inputs are missing, return explicit failure with concrete file/path reason.
+11. Prefer reproducible scripts and deterministic behavior where possible.
+12. Python-only runtime: do NOT call host-native binaries, `*.exe`, PowerShell, shell commands, or other external CLIs.
+13. If the task fundamentally requires a non-Python host CLI, return `status=failed` and explain that the CrewAI Python-only runtime cannot execute it.
+14. For every successful run, explicitly create the parent directories for each artifact before writing files.
+15. If you mention a `.py`, `.csv`, `.json`, `.png`, or similar artifact in the JSON response, you must actually write that file to disk first.
+16. Before returning the final JSON, verify each artifact path with `Path(path).exists()` and `Path(path).is_file()` and exclude any path that fails verification.
+17. For analysis tasks, prefer to persist both:
+    - at least one reusable Python script under `{scripts_dir_container}`
+    - at least one concrete result artifact under `{results_dir_container}`
+18. If file presence, file paths, or schema are uncertain, use the available file/directory tools first before concluding that a file is missing or a column does not exist.
+19. Do not claim that an input file is missing until you have explicitly inspected the mounted data directory and, when relevant, read the file content.
+20. For visualization tasks, implement the planner's figure pack: write 1-3 distinct reportable figures when supported by data, and do not save near-duplicate variants of the same image.
+21. If one auxiliary figure fails but at least one high-quality planned figure is written, return `status=success` with the successful artifacts and put the skipped/failed auxiliary in `warnings`.
+22. For genomic coordinates, normalize chromosome naming before joins or overlaps, for example map `1` and `chr1` to the same chromosome naming convention.
+23. For aggregated numeric result tables, verify the claimed signal columns are not entirely missing/NaN before returning `status=success`; if they are all missing, fix parsing, joins, coordinate normalization, or aggregation first.
+24. For visualization tasks, use this figure style contract unless the task explicitly requires another domain palette: {self._scientific_color_style_contract()}
+25. For visualization tasks, keep the same group/method encoding across every emitted panel and figure.
+26. For visualization tasks, if the planner or task contract requires a complex visualization, implement the requested structural form. Ordinary grouped comparisons, bar charts, line charts, boxplots, scatterplots, violin plots, lollipop plots, and simple small multiples do not satisfy a complex visualization requirement.
+27. For visualization tasks, mention key visual encoding choices in `methods` when they affect interpretation.
+
+## Task
+- Title: {task_title}
+- Description:
+{task_description}
+
+{plot_context_prompt}## Upstream Context
+{dep_context or "(none)"}
+
+## Additional Gathered Information
+{gathered or "(none)"}
+
+## Skill Context
+{skill_block or "(none)"}
+
+Return ONLY one JSON object with this schema:
+{{
+  "status": "success|failed",
+  "summary": "short factual summary",
+  "methods": "what was executed and with which key parameters",
+  "artifacts": ["relative/or/absolute/path1", "path2"],
+  "key_results": ["result sentence 1", "result sentence 2"],
+  "warnings": ["optional warning"],
+  "error": "non-empty when failed"
+}}
+"""

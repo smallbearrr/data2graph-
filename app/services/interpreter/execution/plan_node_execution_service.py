@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from app.services.observability import bind_trace, cache_metrics, new_attempt_id, trace_context
 
+from app.services.interpreter.protocols import PlanNodeExecutionOwner
 from app.services.interpreter.execution.plan_execute_models import NodeExecutionRecord, NodeExecutionStatus
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult
 
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class PlanNodeExecutionService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: PlanNodeExecutionOwner) -> None:
         self.owner = owner
 
     @staticmethod
@@ -49,7 +50,7 @@ class PlanNodeExecutionService:
 
         child_ids = list(self.owner.tree.children_ids(node_id))
         if child_ids:
-            failed_children = [cid for cid in child_ids if self.owner._node_status.get(cid) == NodeExecutionStatus.FAILED]
+            failed_children = [cid for cid in child_ids if self.owner._get_node_status(cid) == NodeExecutionStatus.FAILED]
             if failed_children:
                 failed_names = [self.owner.tree.nodes[cid].name for cid in failed_children if cid in self.owner.tree.nodes]
                 logger.warning('节点 [%s] 有 %s 个子节点执行失败: %s，继续执行当前节点', node_id, len(failed_children), failed_names)

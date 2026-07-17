@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.services.interpreter.metadata.image_analyzer import ImageAnalyzer
+from app.utils.env_utils import read_bool_env, read_positive_int_env
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 SUPPORTED_PLOT_FAMILIES = {
@@ -898,26 +902,17 @@ class FigureReferenceRetriever:
 
 
 class FigureCritic:
-    @staticmethod
-    def _read_bool_env(name: str, default: bool = False) -> bool:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-    @staticmethod
-    def _read_positive_int_env(name: str, default: int) -> int:
-        raw = os.getenv(name)
-        if raw is None:
-            return default
-        try:
-            value = int(str(raw).strip())
-        except (TypeError, ValueError):
-            return default
-        return value if value > 0 else default
+    _read_bool_env = staticmethod(read_bool_env)
+    _read_positive_int_env = staticmethod(read_positive_int_env)
 
     @staticmethod
     def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+        """String-aware JSON object scanner (ignores braces inside strings).
+
+        Deliberately distinct from text_utils.extract_json_object and
+        report_json_contract.extract_json_object -- see the docstring in
+        app/utils/text_utils.py for the strategy comparison.
+        """
         raw = str(text or "")
         if not raw.strip():
             return None
@@ -925,8 +920,8 @@ class FigureCritic:
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("_extract_json_object: suppressed error: %s", exc)
 
         in_string = False
         escape = False
@@ -959,7 +954,8 @@ class FigureCritic:
             candidate = raw[start_index : index + 1]
             try:
                 parsed = json.loads(candidate)
-            except Exception:
+            except Exception as exc:
+                logger.debug("_extract_json_object: suppressed error: %s", exc)
                 continue
             if isinstance(parsed, dict):
                 return parsed
@@ -1013,6 +1009,7 @@ class FigureCritic:
                     rgb.thumbnail((1400, 1400))
                 arr = np.asarray(rgb)
         except Exception as exc:
+            logger.warning("_deterministic_visual_audit: suppressed error: %s", exc)
             return {
                 "severity": "warning",
                 "issues": [f"Deterministic visual audit unavailable: {exc}"],
@@ -1080,8 +1077,8 @@ class FigureCritic:
                         "The palette appears rainbow/neon/highly saturated instead of the required restrained cool-toned scientific style."
                     )
                     checks["palette_ok"] = False
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("_deterministic_visual_audit: suppressed error: %s", exc)
 
         is_circos = family_text == "circos" or any(
             token in task_text

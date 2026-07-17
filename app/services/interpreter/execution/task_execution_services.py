@@ -17,6 +17,12 @@ from app.services.interpreter.shared.evidence_store import EvidenceStore
 from app.services.interpreter.metadata import FileMetadata
 from app.services.interpreter.report.report_judge import ReportJudgeService
 from app.services.interpreter.execution.task_executor_types import TaskExecutionResult, TaskType
+from app.services.interpreter.protocols import (
+    InfoGatheringOwner,
+    NodeExecutionOwner,
+    ReportExecutionOwner,
+)
+from app.config import env_flags
 
 logger = logging.getLogger(__name__)
 
@@ -28,14 +34,12 @@ class ExecutionContextState:
     data_filenames: List[str]
     output_dir: str
     metadata_description: str
-    readme_path_hints: str
     readme_file_path: Optional[Path]
     metadata_list: List[FileMetadata]
     image_descriptions: Dict[str, str]
     non_code_model: Optional[str]
     code_model: Optional[str]
     llm_gateway: LLMGateway
-    text_summary_cache: Dict[str, str]
 
 
 @dataclass
@@ -87,7 +91,6 @@ class ExecutionContextBuilder:
         resolved_output_dir = str(Path(self.output_dir).resolve()) if self.output_dir else resolved_data_dir
 
         metadata_description = ''
-        readme_path_hints = ''
         readme_file_path: Optional[Path] = None
         try:
             candidates = self.readme_filenames or ['README.md', 'README.txt', 'README.rst', 'README']
@@ -125,14 +128,12 @@ class ExecutionContextBuilder:
             data_filenames=data_filenames,
             output_dir=resolved_output_dir,
             metadata_description=metadata_description,
-            readme_path_hints=readme_path_hints,
             readme_file_path=readme_file_path,
             metadata_list=metadata_list,
             image_descriptions=image_descriptions,
             non_code_model=non_code_model,
             code_model=code_model,
             llm_gateway=LLMGateway(**client_kwargs),
-            text_summary_cache={},
         )
 
 
@@ -166,7 +167,7 @@ def initialize_execution_runtime(context: ExecutionContextState) -> ExecutionRun
 
 
 class InfoGatheringService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: InfoGatheringOwner) -> None:
         self.owner = owner
 
     def _semantic_query(self, *, task_title: str, task_description: str, subtask_results: str = '') -> str:
@@ -217,7 +218,7 @@ class InfoGatheringService:
     ) -> Tuple[bool, str]:
         if task_type not in {TaskType.ANALYSIS, TaskType.REPORT}:
             return False, 'task_type_not_supported'
-        reuse_enabled = self.owner._read_bool_env('INFO_GATHER_REUSE_EVIDENCE', default=True)
+        reuse_enabled = env_flags.info_gather_reuse_evidence()
         if not reuse_enabled:
             return False, 'reuse_disabled'
         if self._has_sufficient_context(task_type=task_type, subtask_results=subtask_results):
@@ -232,18 +233,14 @@ class InfoGatheringService:
         return True, 'context_insufficient'
 
     def gather(self, *, task_title: str, task_description: str, subtask_results: str = '') -> tuple[str, int]:
-        reuse_enabled = self.owner._read_bool_env('INFO_GATHER_REUSE_EVIDENCE', default=True)
+        reuse_enabled = env_flags.info_gather_reuse_evidence()
         if not reuse_enabled:
             logger.info('Info gathering skipped: INFO_GATHER_REUSE_EVIDENCE is disabled.')
             return '', 0
 
-        reuse_top_k = self.owner._parse_positive_int_env('INFO_GATHER_REUSE_TOP_K') or 8
-        max_files_from_bundles = self.owner._parse_positive_int_env('INFO_GATHER_MAX_FILES_FROM_BUNDLES') or 20
-        try:
-            reuse_min_similarity = float(os.getenv('INFO_GATHER_REUSE_MIN_SIMILARITY', '0.65'))
-        except Exception:
-            reuse_min_similarity = 0.65
-        reuse_min_similarity = max(0.0, min(1.0, reuse_min_similarity))
+        reuse_top_k = env_flags.info_gather_reuse_top_k()
+        max_files_from_bundles = env_flags.info_gather_max_files_from_bundles()
+        reuse_min_similarity = env_flags.info_gather_reuse_min_similarity()
 
         semantic_query = self._semantic_query(
             task_title=task_title,
@@ -340,7 +337,7 @@ class InfoGatheringService:
 
 class ReportExecutionService:
 
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportExecutionOwner) -> None:
         self.owner = owner
 
     def execute(self, *, task_title: str, task_description: str, subtask_results: str = '', gathered_info: str = '', execution_profile: Optional[Dict[str, Any]] = None) -> TaskExecutionResult:
@@ -354,13 +351,15 @@ class ReportExecutionService:
 
 
 class NodeExecutionService:
-    def __init__(self, owner: Any, *, info_gathering_service: InfoGatheringService, report_execution_service: ReportExecutionService) -> None:
+    def __init__(self, owner: NodeExecutionOwner, *, info_gathering_service: InfoGatheringService, report_execution_service: ReportExecutionService) -> None:
         self.owner = owner
         self.info_gathering_service = info_gathering_service
         self.report_execution_service = report_execution_service
 
     def execute(self, *, task_title: str, task_description: str, subtask_results: str = '', force_task_type: Optional[str] = None, skip_info_gathering: bool = False, is_visualization: bool = False, execution_profile: Optional[Dict[str, Any]] = None) -> TaskExecutionResult:
         logger.info('Start task execution: %s', task_title)
+        # One-time LLM/network bootstrap deferred out of TaskExecutor.__init__ (P1-5).
+        self.owner.prepare()
         profile = execution_profile if isinstance(execution_profile, dict) else {}
         forced_task_type_enum: Optional[TaskType] = None
         if force_task_type:

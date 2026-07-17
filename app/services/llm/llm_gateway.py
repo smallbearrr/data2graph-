@@ -7,12 +7,14 @@ import functools
 import json
 import logging
 import random
+import threading
 import time
 from typing import Any, Dict, List, Optional
 from urllib import error, request
 
 from app.config.runtime import get_runtime_config
 from app.services.observability import bind_trace, cache_metrics, summarize_usage
+from app.utils.async_utils import run_coro_blocking
 
 from ...interfaces import LLMProvider
 from ..foundation.settings import get_settings
@@ -105,7 +107,9 @@ class LLMGateway(LLMProvider):
         self.payload_defaults: Dict[str, Any] = dict(config.get('payload_defaults', {}))
         self.endpoint_url = _compose_endpoint(self.url, config.get('endpoint_path'))
         self.mock = False
-        self._last_call_trace: Dict[str, Any] = {}
+        # Per-thread trace storage: batch_invoke runs invoke() on worker
+        # threads, so a plain instance dict would interleave traces.
+        self._call_trace_local = threading.local()
         if not self.url:
             raise RuntimeError(f'{self.provider.upper()} base URL is not configured.')
         if not self.api_key:
@@ -136,8 +140,8 @@ class LLMGateway(LLMProvider):
                     return _warn_if_empty(_normalize_message_content(choice.message.content), 'choices[0].message.content')
                 if hasattr(choice, 'text'):
                     return _warn_if_empty(str(choice.text), 'choices[0].text')
-        except Exception:
-            pass
+        except (AttributeError, IndexError, TypeError) as exc:
+            logger.debug('LLM response object-shape extraction failed, trying dict shapes: %s', exc)
         if isinstance(response, dict):
             if 'content' in response:
                 return _warn_if_empty(_normalize_message_content(response['content']), 'dict.content')
@@ -168,11 +172,7 @@ class LLMGateway(LLMProvider):
 
     @staticmethod
     def _run_coro_sync(coro: Any, *, operation: str) -> Any:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(coro)
-        raise RuntimeError(f'{operation} cannot be used inside an active event loop. Use the async API instead.')
+        return run_coro_blocking(coro, operation=operation)
 
     def _build_payload(self, *, prompt: Optional[str], model: Optional[str], messages: Optional[List[Dict[str, Any]]], kwargs: Dict[str, Any]) -> Dict[str, Any]:
         payload_messages = messages or [{'role': 'user', 'content': [{'type': 'text', 'text': str(prompt or '')}]}]
@@ -201,7 +201,7 @@ class LLMGateway(LLMProvider):
         prompt_details = usage.get('prompt_tokens_details') if isinstance(usage, dict) else None
         if isinstance(prompt_details, dict):
             cached_tokens = int(prompt_details.get('cached_tokens') or 0)
-        self._last_call_trace = bind_trace({
+        self._call_trace_local.value = bind_trace({
             'provider': self.provider,
             'model': model or self.model,
             'duration_ms': round((time.perf_counter() - started) * 1000, 3),
@@ -280,18 +280,25 @@ class LLMGateway(LLMProvider):
         try:
             self.invoke('ping')
             return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("ping: suppressed error: %s", exc)
             return False
 
     def config(self) -> Dict[str, Any]:
         return {'provider': self.provider, 'url': self.url, 'model': self.model, 'has_api_key': bool(self.api_key), 'timeout': self.timeout, 'retries': self.retries}
 
     def last_call_trace(self) -> Dict[str, Any]:
-        return dict(self._last_call_trace)
+        """Trace of the most recent call made on the current thread."""
+        return dict(getattr(self._call_trace_local, 'value', {}))
+
+
+_default_gateway_lock = threading.Lock()
 
 
 def get_default_gateway() -> LLMGateway:
     global _default_gateway
     if _default_gateway is None:
-        _default_gateway = LLMGateway()
+        with _default_gateway_lock:
+            if _default_gateway is None:
+                _default_gateway = LLMGateway()
     return _default_gateway

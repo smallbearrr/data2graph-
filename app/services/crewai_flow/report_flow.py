@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel
 
 from ...config.executor_config import get_executor_settings
+from ...utils.async_utils import run_coro_blocking
 from ..observability import bind_trace, new_attempt_id, timed_trace, trace_context
 from ..interpreter.report.report_figure_composites import build_chapter_composites
 from .compat import FlowBase
@@ -644,14 +645,15 @@ class ReportFlow(FlowBase):
             )
 
         self.state.flow_phase = "chapter_continue"
-        bundle_model, draft_model, output_model, events, errors = asyncio.run(
+        bundle_model, draft_model, output_model, events, errors = run_coro_blocking(
             self._run_single_chapter_pipeline(
                 task_title=self.state.task_title,
                 task_description=chapter_task_description,
                 chapter=target_outline,
                 notes_map=notes_map,
                 style_profile=self.state.style_profile,
-            )
+            ),
+            operation="ReportFlow continue-run chapter pipeline",
         )
         self.state.chapter_bundles = [bundle_model]
         self.state.chapter_drafts = [draft_model]
@@ -718,7 +720,8 @@ class ReportFlow(FlowBase):
         for chapter_output in merged_chapters:
             try:
                 validated_outputs.append(FinalChapterPayload.model_validate(chapter_output))
-            except Exception:
+            except Exception as exc:
+                logger.debug("_run_continue_pipeline: suppressed error: %s", exc)
                 continue
         if validated_outputs:
             self.state.chapter_outputs = validated_outputs
@@ -902,14 +905,15 @@ class ReportFlow(FlowBase):
                 f"ReportFlow chapter_parallel start chapters={len(chapters)} "
                 f"concurrency={self.chapter_concurrency}"
             )
-            chapter_results = asyncio.run(
+            chapter_results = run_coro_blocking(
                 self._run_parallel_chapter_pipelines(
                     task_title=task_title,
                     task_description=task_description,
                     chapters=chapters,
                     notes_map=notes_map,
                     style_profile=profile,
-                )
+                ),
+                operation="ReportFlow parallel chapter pipelines",
             )
             chapter_bundles: List[ChapterBundlePayload] = []
             chapter_drafts: List[ChapterDraftPayload] = []

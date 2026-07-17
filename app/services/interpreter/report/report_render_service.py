@@ -5,10 +5,14 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.services.interpreter.shared.evidence_store import EvidenceStore
+import logging
+from app.services.interpreter.protocols import ReportRenderOwner
+
+logger = logging.getLogger(__name__)
 
 
 class ReportRenderService:
-    def __init__(self, owner: Any) -> None:
+    def __init__(self, owner: ReportRenderOwner) -> None:
         self.owner = owner
 
     @staticmethod
@@ -29,7 +33,8 @@ class ReportRenderService:
                 continue
             try:
                 payload = json.loads(raw)
-            except Exception:
+            except Exception as exc:
+                logger.debug("_unwrap_content_markdown_envelopes: suppressed error: %s", exc)
                 continue
             if not isinstance(payload, dict):
                 continue

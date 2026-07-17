@@ -156,7 +156,8 @@ class ACPXRunPromptTool(BaseTool):
                 continue
             try:
                 payload = json.loads(line)
-            except Exception:
+            except Exception as exc:
+                logger.debug("_run: suppressed error: %s", exc)
                 continue
             event_count += 1
             if payload.get("id") == 1 and isinstance(payload.get("result"), dict):
@@ -288,7 +289,8 @@ def extract_last_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
         start_index = None
         try:
             parsed = json.loads(candidate)
-        except Exception:
+        except Exception as exc:
+            logger.debug("extract_last_json_object: suppressed error: %s", exc)
             continue
         if isinstance(parsed, dict):
             last_payload = parsed

@@ -2,17 +2,31 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.services.interpreter.protocols import (
+    ReportArtifactOwner,
+    ReportFlowServiceLike,
+    ReportRenderServiceLike,
+)
+from app.services.interpreter.report.report_rounds import parse_report_round_limit
+
 logger = logging.getLogger(__name__)
 
 
 class ReportArtifactService:
-    def __init__(self, owner: Any, *, flow_service: Any, render_service: Any) -> None:
+    def __init__(
+        self,
+        owner: ReportArtifactOwner,
+        *,
+        flow_service: ReportFlowServiceLike,
+        render_service: ReportRenderServiceLike,
+    ) -> None:
         self.owner = owner
         self.flow_service = flow_service
         self.render_service = render_service
@@ -221,8 +235,11 @@ class ReportArtifactService:
         figure_usage: Dict[str, Any],
         judge_enabled: bool,
     ) -> Dict[str, Any]:
-        max_rounds = self.owner._parse_positive_int_env("REPORT_JUDGE_MAX_REPAIR_ROUNDS") or 4
-        max_rounds = max(0, min(int(max_rounds), 10))
+        max_rounds = parse_report_round_limit(
+            os.getenv("REPORT_JUDGE_MAX_REPAIR_ROUNDS"),
+            default=4,
+            maximum=10,
+        )
         current_markdown = str(public_markdown or "")
         repair_history: List[Dict[str, Any]] = []
         skipped_accumulator: List[Dict[str, Any]] = []
